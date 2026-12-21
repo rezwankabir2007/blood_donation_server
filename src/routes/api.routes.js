@@ -1,5 +1,6 @@
 import { Router } from "express";
 import healthRouter from "./health.routes.js";
+import featureRouter from "./feature.routes.js";
 
 const router = Router();
 
@@ -12,5 +13,10 @@ router.get("/", (req, res) => {
 });
 
 router.use("/health", healthRouter);
+router.use("/", featureRouter);
 
 export default router;
+
+
+
+// asdfa

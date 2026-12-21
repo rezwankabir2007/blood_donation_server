@@ -1,28 +1,48 @@
-import jwt from "jsonwebtoken";
-import { env } from "../config/env.js";
+import { getAuth } from "../config/auth.js";
 
-export function requireAuth(req, res, next) {
-  const authorization = req.get("authorization");
-  const [scheme, token] = authorization?.split(" ") ?? [];
-
-  if (scheme !== "Bearer" || !token) {
-    return res.status(401).json({
-      error: "Unauthorized",
-      message: "A bearer token is required.",
-    });
-  }
-
+export async function requireAuth(req, res, next) {
   try {
-    req.user = jwt.verify(token, env.JWT_SECRET);
-    return next();
-  } catch (error) {
-    if (error instanceof jwt.JsonWebTokenError) {
+    const session = await getAuth().api.getSession({
+      headers: new Headers(req.headers),
+    });
+    if (!session?.user) {
       return res.status(401).json({
         error: "Unauthorized",
-        message: "The bearer token is invalid or expired.",
+        message: "A valid Lifeline session is required.",
       });
     }
-
+    req.user = session.user;
+    req.session = session.session;
+    return next();
+  } catch (error) {
     return next(error);
   }
+}
+
+export function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.user || !roles.includes(req.user.role)) {
+      return res.status(403).json({
+        error: "Forbidden",
+        message: "Your account does not have permission to perform this action.",
+      });
+    }
+    if (req.user.isBlocked) {
+      return res.status(403).json({
+        error: "Forbidden",
+        message: "This account has been blocked.",
+      });
+    }
+    return next();
+  };
+}
+
+export function requireUnblocked(req, res, next) {
+  if (req.user?.isBlocked) {
+    return res.status(401).json({
+      error: "Unauthorized",
+      message: "This account has been blocked.",
+    });
+  }
+  return next();
 }

@@ -5,6 +5,14 @@ import { database } from "./database.js";
 import { env } from "./env.js";
 
 let authHandler;
+let authInstance;
+
+export function getAuth() {
+  if (!authInstance) {
+    getAuthHandler();
+  }
+  return authInstance;
+}
 
 export function getAuthHandler() {
   if (!authHandler) {
@@ -13,11 +21,31 @@ export function getAuthHandler() {
       secret: env.BETTER_AUTH_SECRET,
       baseURL: env.BETTER_AUTH_URL,
       trustedOrigins: [env.CLIENT_URL],
+      user: {
+        additionalFields: {
+          role: {
+            type: "string",
+            required: false,
+            defaultValue: "donor",
+            input: false,
+          },
+          bloodGroup: { type: "string", required: false, input: true },
+          district: { type: "string", required: false, input: true },
+          upazila: { type: "string", required: false, input: true },
+          isBlocked: {
+            type: "boolean",
+            required: false,
+            defaultValue: false,
+            input: false,
+          },
+        },
+      },
       emailAndPassword: {
         enabled: true,
       },
     });
 
+    authInstance = auth;
     authHandler = toNodeHandler(auth);
   }
 
