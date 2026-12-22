@@ -11,6 +11,7 @@ import {
   adminUserUpdateSchema,
   buildDonorFilter,
   buildRequestFilter,
+  canCoordinateRequest,
   donationRequestSchema,
   donationRequestUpdateSchema,
   donorSearchQuerySchema,
@@ -23,6 +24,8 @@ import {
   publicDonor,
   requestListQuerySchema,
   sanitizedProfile,
+  userListQuerySchema,
+  volunteerAssignmentSchema,
 } from "../utils/api-helpers.js";
 
 const router = Router();
@@ -46,12 +49,17 @@ const imageUploadRateLimit = rateLimit({
   legacyHeaders: false,
 });
 
-function serializeRequest(document) {
+function serializeRequest(document, includeAssignment = false) {
   if (!document) return document;
+  const publicFields = { ...document };
+  const assignedVolunteerId = publicFields.assignedVolunteerId;
+  delete publicFields.userId;
+  delete publicFields.assignedVolunteerId;
   return {
-    ...document,
+    ...publicFields,
     id: document._id?.toString(),
     _id: document._id?.toString(),
+    ...(includeAssignment ? { assignedVolunteerId: assignedVolunteerId ?? null } : {}),
   };
 }
 
@@ -85,7 +93,7 @@ router.get("/donation-requests", async (req, res, next) => {
       requests().countDocuments(filter),
     ]);
     res.json({
-      requests: rows.map(serializeRequest),
+      requests: rows.map((document) => serializeRequest(document)),
       pagination: paginationResponse(page, limit, total),
     });
   } catch (error) {
@@ -105,13 +113,43 @@ router.get("/donation-requests/my", requireAuth, requireUnblocked, async (req, r
       requests().countDocuments(filter),
     ]);
     res.json({
-      requests: rows.map(serializeRequest),
+      requests: rows.map((document) => serializeRequest(document)),
       pagination: paginationResponse(page, limit, total),
     });
   } catch (error) {
     next(error);
   }
 });
+
+router.get(
+  "/donation-requests/coordination",
+  requireAuth,
+  requireRole("admin", "volunteer"),
+  async (req, res, next) => {
+    try {
+      const parsed = requestListQuerySchema.safeParse(req.query);
+      if (!parsed.success) return queryError(res, parsed.error);
+      const query = parsed.data;
+      const filter = buildRequestFilter(query);
+      if (req.user.role === "volunteer") {
+        filter.assignedVolunteerId = req.user.id;
+      }
+      const { page, limit, skip } = paginationFrom(query);
+      const [rows, total] = await Promise.all([
+        requests().find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+        requests().countDocuments(filter),
+      ]);
+      res.json({
+        requests: rows.map((document) =>
+          serializeRequest(document, req.user.role === "admin"),
+        ),
+        pagination: paginationResponse(page, limit, total),
+      });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
 router.post("/donation-requests", requireAuth, requireRole("donor"), requireUnblocked, async (req, res, next) => {
   try {
@@ -175,7 +213,7 @@ router.patch("/donation-requests/:id", requireAuth, requireUnblocked, async (req
       return res.status(404).json({ error: "Not Found", message: "Donation request not found." });
     }
     const isOwner = req.user.role === "donor" && existing.userId === req.user.id;
-    const canCoordinate = ["volunteer", "admin"].includes(req.user.role);
+    const canCoordinate = canCoordinateRequest(req.user, existing);
     if (!isOwner && !canCoordinate) {
       return res.status(403).json({ error: "Forbidden", message: "You cannot modify this request." });
     }
@@ -201,16 +239,85 @@ router.patch("/donation-requests/:id", requireAuth, requireUnblocked, async (req
       return res.status(400).json({ error: "Validation Error", message: "No supported fields were provided." });
     }
     update.updatedAt = new Date();
-    const result = await requests().updateOne({ _id }, { $set: update });
+    const updateFilter = { _id, status: existing.status };
+    if (isOwner) updateFilter.userId = req.user.id;
+    if (req.user.role === "volunteer") {
+      updateFilter.assignedVolunteerId = req.user.id;
+    }
+    const result = await requests().updateOne(updateFilter, { $set: update });
     if (!result.matchedCount) {
-      return res.status(404).json({ error: "Not Found", message: "Donation request not found." });
+      return res.status(409).json({
+        error: "Conflict",
+        message: "The request changed before your update could be saved. Reload and try again.",
+      });
     }
     const document = await requests().findOne({ _id });
-    res.json({ request: serializeRequest(document) });
+    res.json({ request: serializeRequest(document, req.user.role === "admin") });
   } catch (error) {
     next(error);
   }
 });
+
+router.patch(
+  "/donation-requests/:id/assignment",
+  requireAuth,
+  requireRole("admin"),
+  async (req, res, next) => {
+    try {
+      if (!isValidObjectId(req.params.id)) {
+        return res.status(404).json({ error: "Not Found", message: "Donation request not found." });
+      }
+      const parsed = volunteerAssignmentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return validationError(res, parsed.error, "Choose a valid volunteer or clear the assignment.");
+      }
+
+      const _id = new ObjectId(req.params.id);
+      const existing = await requests().findOne({ _id });
+      if (!existing) {
+        return res.status(404).json({ error: "Not Found", message: "Donation request not found." });
+      }
+      const { volunteerId } = parsed.data;
+      if (volunteerId && !["pending", "in-progress"].includes(existing.status)) {
+        return res.status(409).json({
+          error: "Conflict",
+          message: "Only active donation requests can be assigned.",
+        });
+      }
+
+      if (volunteerId) {
+        const volunteer = await users().findOne({
+          _id: new ObjectId(volunteerId),
+          role: "volunteer",
+          isBlocked: { $ne: true },
+        }, { projection: { _id: 1 } });
+        if (!volunteer) {
+          return res.status(404).json({
+            error: "Not Found",
+            message: "An active volunteer with that ID was not found.",
+          });
+        }
+      }
+
+      const update = volunteerId
+        ? { $set: { assignedVolunteerId: volunteerId, updatedAt: new Date() } }
+        : { $unset: { assignedVolunteerId: "" }, $set: { updatedAt: new Date() } };
+      const filter = { _id, status: existing.status };
+      const result = await requests().updateOne(filter, update);
+      if (!result.matchedCount) {
+        return res.status(409).json({
+          error: "Conflict",
+          message: "The request changed before the assignment could be saved. Reload and try again.",
+        });
+      }
+
+      const document = await requests().findOne({ _id });
+      res.json({ request: serializeRequest(document, true) });
+    } catch (error) {
+      next(error);
+    }
+  },
+);
 
 router.delete("/donation-requests/:id", requireAuth, requireRole("donor"), requireUnblocked, async (req, res, next) => {
   try {
@@ -252,7 +359,10 @@ router.get("/donors/search", async (req, res, next) => {
 
 router.get("/users", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
-    const rows = await users().find({}).sort({ createdAt: -1 }).limit(500).toArray();
+    const parsed = userListQuerySchema.safeParse(req.query);
+    if (!parsed.success) return queryError(res, parsed.error);
+    const filter = parsed.data.role ? { role: parsed.data.role } : {};
+    const rows = await users().find(filter).sort({ createdAt: -1 }).limit(500).toArray();
     res.json({ users: rows.map(sanitizedProfile) });
   } catch (error) {
     next(error);
@@ -363,7 +473,7 @@ router.get("/dashboard/stats", requireAuth, requireRole("admin"), async (req, re
         totalDonors,
         totalDonationRequests,
         pendingDonationRequests,
-        totalFunding: 0,
+        totalFunding: null,
       },
     });
   } catch (error) {

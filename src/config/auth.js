@@ -40,6 +40,12 @@ export function getAuthHandler() {
             defaultValue: false,
             input: false,
           },
+          isDonorPublic: {
+            type: "boolean",
+            required: false,
+            defaultValue: false,
+            input: false,
+          },
         },
       },
       emailAndPassword: {

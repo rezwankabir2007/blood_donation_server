@@ -19,4 +19,12 @@ export async function ensureDatabaseIndexes() {
       },
     },
   );
+  await database.collection("donationRequests").createIndex(
+    { assignedVolunteerId: 1, status: 1, createdAt: -1 },
+    { name: "volunteer_request_coordination" },
+  );
+  await database.collection("user").createIndex(
+    { role: 1, isBlocked: 1, isDonorPublic: 1 },
+    { name: "public_donor_visibility" },
+  );
 }

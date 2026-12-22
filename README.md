@@ -64,6 +64,11 @@ server-side curated FAQ endpoint. The Lifeline Guide does not call an AI
 provider or send chat text outside the application. Its answers are limited to
 reviewed general information with links to WHO and NHS Blood and Transplant;
 it cannot assess individual eligibility, diagnose, or replace medical advice.
+Donor search is opt-in (`isDonorPublic` defaults to false) and returns only a
+name, blood group, district, and upazila. Admins can assign active requests to
+unblocked volunteer accounts; volunteers can see and update only requests
+assigned to their account. See [API_INVENTORY.md](./API_INVENTORY.md) for the
+frontend-to-backend route and collection map.
 Gemini is disabled: the public application has no age gate and may be accessed
 by people under 18, while Google's Gemini API terms prohibit use in an API
 client likely to be accessed by under-18s. The terms also require API users to

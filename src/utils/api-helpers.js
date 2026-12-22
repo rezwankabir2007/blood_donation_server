@@ -62,6 +62,7 @@ export const profileUpdateSchema = z.object({
     (value) => !/[\u0000-\u001f\u007f]/.test(value),
     "Address contains unsupported characters.",
   ).optional(),
+  isDonorPublic: z.boolean().optional(),
   image: z.union([
     z.string().trim().url().max(2048).refine(isHttpUrl, "Image must use HTTP or HTTPS."),
     z.literal(""),
@@ -76,6 +77,14 @@ export const adminUserUpdateSchema = z.object({
 }).strict().refine((value) => Object.keys(value).length > 0, {
   message: "No supported user fields were provided.",
 });
+
+export const volunteerAssignmentSchema = z.object({
+  volunteerId: z.string().regex(/^[\da-f]{24}$/i).nullable(),
+}).strict();
+
+export const userListQuerySchema = z.object({
+  role: z.enum(USER_ROLES).optional(),
+}).strict();
 
 const paginationFields = {
   page: z.coerce.number().int().min(1).max(100000).default(1),
@@ -153,7 +162,11 @@ export function buildRequestFilter(query) {
 }
 
 export function buildDonorFilter(query) {
-  const filter = { role: "donor", isBlocked: { $ne: true } };
+  const filter = {
+    role: "donor",
+    isBlocked: { $ne: true },
+    isDonorPublic: true,
+  };
   addLocationFilters(filter, query);
   if (query.search) {
     const search = new RegExp(escapeRegex(query.search), "i");
@@ -186,6 +199,7 @@ export function sanitizedProfile(user) {
     upazila: user.upazila,
     role: user.role || "donor",
     isBlocked: Boolean(user.isBlocked),
+    isDonorPublic: user.isDonorPublic === true,
     createdAt: user.createdAt,
   };
 }
@@ -201,4 +215,11 @@ export function isAllowedStatusTransition(current, next, role) {
     canceled: [],
   };
   return transitions[current]?.includes(next) ?? false;
+}
+
+export function canCoordinateRequest(user, request) {
+  if (user.role === "admin") return true;
+  return user.role === "volunteer"
+    && typeof user.id === "string"
+    && request.assignedVolunteerId === user.id;
 }

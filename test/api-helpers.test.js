@@ -4,6 +4,7 @@ import {
   adminUserUpdateSchema,
   buildDonorFilter,
   buildRequestFilter,
+  canCoordinateRequest,
   donationRequestSchema,
   donorSearchQuerySchema,
   fundingAvailability,
@@ -14,6 +15,8 @@ import {
   publicDonor,
   requestListQuerySchema,
   sanitizedProfile,
+  userListQuerySchema,
+  volunteerAssignmentSchema,
 } from "../src/utils/api-helpers.js";
 import { createImgBBUploader } from "../src/services/image-upload.service.js";
 
@@ -22,16 +25,19 @@ test("profile updates allow validated profile fields but reject auth controls", 
     name: "  Alex Donor ",
     phone: "+880 1712-345678",
     address: "  10 Main Road ",
+    isDonorPublic: true,
   });
   assert.equal(parsed.success, true);
   assert.deepEqual(parsed.data, {
     name: "Alex Donor",
     phone: "+880 1712-345678",
     address: "10 Main Road",
+    isDonorPublic: true,
   });
   assert.equal(profileUpdateSchema.safeParse({ role: "admin" }).success, false);
   assert.equal(profileUpdateSchema.safeParse({ isBlocked: true }).success, false);
   assert.equal(profileUpdateSchema.safeParse({ name: "x" }).success, false);
+  assert.equal(profileUpdateSchema.safeParse({ isDonorPublic: "yes" }).success, false);
 });
 
 test("admin updates allow only valid role and block controls", () => {
@@ -86,7 +92,16 @@ test("request and donor filters validate pagination and escape search terms", ()
   assert.equal(filter.$or[0].recipientName.test("A.*"), true);
   assert.equal(filter.$or[0].recipientName.test("Alex"), false);
   assert.equal(donorSearchQuerySchema.safeParse({ page: 1, limit: 101 }).success, false);
-  assert.deepEqual(buildDonorFilter({}), { role: "donor", isBlocked: { $ne: true } });
+  assert.deepEqual(buildDonorFilter({}), {
+    role: "donor",
+    isBlocked: { $ne: true },
+    isDonorPublic: true,
+  });
+  assert.equal(userListQuerySchema.safeParse({ role: "volunteer" }).success, true);
+  assert.equal(userListQuerySchema.safeParse({ role: "owner" }).success, false);
+  assert.equal(volunteerAssignmentSchema.safeParse({ volunteerId: "0123456789abcdef01234567" }).success, true);
+  assert.equal(volunteerAssignmentSchema.safeParse({ volunteerId: null }).success, true);
+  assert.equal(volunteerAssignmentSchema.safeParse({ volunteerId: "not-an-id" }).success, false);
 });
 
 test("public donor and sanitized account projections omit private and auth internals", () => {
@@ -107,9 +122,12 @@ test("public donor and sanitized account projections omit private and auth inter
     district: undefined,
     upazila: undefined,
   });
+  assert.equal("email" in publicDonor(user), false);
+  assert.equal("phone" in publicDonor(user), false);
   const profile = sanitizedProfile(user);
   assert.equal(profile.phone, "private-phone");
   assert.equal(profile.address, "private-address");
+  assert.equal(profile.isDonorPublic, false);
   assert.equal("sessionToken" in profile, false);
 });
 
@@ -119,6 +137,27 @@ test("donation status transitions enforce role and terminal-state rules", () => 
   assert.equal(isAllowedStatusTransition("pending", "done", "donor"), false);
   assert.equal(isAllowedStatusTransition("done", "canceled", "admin"), false);
   assert.equal(isAllowedStatusTransition("pending", "pending", "admin"), false);
+  assert.equal(
+    canCoordinateRequest(
+      { id: "assigned-id", role: "volunteer" },
+      { assignedVolunteerId: "assigned-id" },
+    ),
+    true,
+  );
+  assert.equal(
+    canCoordinateRequest(
+      { id: "other-id", role: "volunteer" },
+      { assignedVolunteerId: "assigned-id" },
+    ),
+    false,
+  );
+  assert.equal(
+    canCoordinateRequest(
+      { id: "admin-id", role: "admin" },
+      { assignedVolunteerId: "assigned-id" },
+    ),
+    true,
+  );
 });
 
 test("image upload validation checks MIME, file signature, and the 2 MB bound", () => {
