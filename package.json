@@ -7,6 +7,9 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "check": "node --check src/server.js",
+    "seed:test-users": "node src/scripts/manage-test-users.js seed",
+    "verify:test-users": "node src/scripts/manage-test-users.js verify",
+    "cleanup:test-users": "node src/scripts/manage-test-users.js cleanup",
     "test": "node --test"
   },
   "keywords": [],

@@ -126,6 +126,51 @@ The request/status and provider tests use isolated test data or injected
 provider calls; they do not write to the configured MongoDB database or send
 real provider credentials.
 
+## Isolated test accounts
+
+The test-account utility creates 15 fictional Better Auth credential accounts:
+one admin, two volunteers, and twelve donors. The reserved email addresses use
+`example.com`; donor search visibility is explicitly disabled. Signup remains
+donor-only for public users. The seed command calls Better Auth's server-side
+email signup API, then applies the roles and seed marker only from this
+development utility. It never accepts a password on the command line.
+
+The utility fails closed unless all of the following hold:
+
+- `NODE_ENV` is not `production`.
+- `DATABASE_NAME` is exactly `blood_donation_test_seed`.
+- `TEST_DATABASE=true` is explicitly set.
+- `SEED_TEST_PASSWORD` is locally set to at least 12 characters for seeding
+  and authentication verification.
+
+Use an isolated MongoDB database and a local-only `.env` configuration. Never
+point the test database at the production database name. The project currently
+validates district and upazila as free text rather than shipping an official
+location dataset; these fictional users use the valid Bangladesh pair
+`Dhaka`/`Savar`. Blood groups come from the application's supported enum.
+
+From this backend directory, run:
+
+```powershell
+$env:NODE_ENV = "development"
+$env:TEST_DATABASE = "true"
+$env:DATABASE_NAME = "blood_donation_test_seed"
+# Set SEED_TEST_PASSWORD through a local secret manager before seeding.
+npm run seed:test-users -- --confirm
+npm run verify:test-users
+npm run cleanup:test-users
+npm run cleanup:test-users -- --confirm
+```
+
+The cleanup command is a dry run unless `--confirm` is supplied. It removes
+only users carrying the seed namespace marker and one of the exact reserved
+seed emails, along with their Better Auth credential-account and session
+records. It refuses cleanup if a reserved email is unmarked or if a seeded user
+has linked donation requests; those application records must be reviewed
+separately rather than silently deleted. Never set the password in a committed
+file, shell command, or source control. Seeded accounts are not live donor
+records and must not be used with real personal information.
+
 ## Quality checks
 
 ```powershell
