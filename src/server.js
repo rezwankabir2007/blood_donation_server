@@ -6,5 +6,5 @@ await connectToDatabase();
 await ensureDatabaseIndexes();
 const app = createApp();
 app.listen(env.PORT, () => {
-  console.log(`Blood Donation API listening on http://localhost:${env.PORT}`);
+  console.log(`Blood Donation API listening on port ${env.PORT}`);
 });

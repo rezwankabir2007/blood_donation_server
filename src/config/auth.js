@@ -32,6 +32,8 @@ export function getAuthHandler() {
           bloodGroup: { type: "string", required: false, input: true },
           district: { type: "string", required: false, input: true },
           upazila: { type: "string", required: false, input: true },
+          phone: { type: "string", required: false, input: false },
+          address: { type: "string", required: false, input: false },
           isBlocked: {
             type: "boolean",
             required: false,

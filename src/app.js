@@ -28,6 +28,13 @@ export function createApp() {
       legacyHeaders: false,
     }),
   );
+  app.use(
+    "/api/users/me/image",
+    express.raw({
+      type: ["image/jpeg", "image/png", "image/gif", "image/webp"],
+      limit: "2mb",
+    }),
+  );
   app.all("/api/auth/*path", (req, res, next) =>
     getAuthHandler()(req, res, next),
   );
