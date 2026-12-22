@@ -22,9 +22,11 @@ Base URL: `/api`. Feature handlers currently live in
 | Edit own profile / donor-search opt-in | `PATCH /api/users/me` | `feature.routes.js` | Signed-in, unblocked user | `user` | Implemented; persistence not live-tested |
 | Upload profile image | `POST /api/users/me/image` | `feature.routes.js` | Signed-in, unblocked user; rate-limited | `user`; external ImgBB | Implemented; live provider upload not tested |
 | Admin role/block controls | `PATCH /api/users/:id` | `feature.routes.js` | Admin only; self-demotion/block prevented | `user` | Implemented; admin write not live-tested |
-| Admin statistics | `GET /api/dashboard/stats` | `feature.routes.js` | Admin only | `user`, `donationRequests` | Implemented; funding is `null` because payments are disabled and no transaction collection exists |
-| Funding status | `GET /api/funding` | `feature.routes.js` | Signed-in, unblocked user | None; no funding collection | Implemented as unavailable/empty |
-| Payment initiation | `POST /api/funding/initiate` | `feature.routes.js` | Admin only | None; no transaction collection | Intentionally returns 503; no payment is initiated |
+| Admin statistics | `GET /api/dashboard/stats` | `feature.routes.js` | Admin only | `user`, `donationRequests` | Implemented; funding is `null` because payment totals are not part of dashboard statistics |
+| Funding status/history | `GET /api/funding` | `feature.routes.js` | Signed-in, unblocked user; own transactions only | `transactions` | Implemented; reports only server-recorded statuses |
+| Sandbox payment initiation | `POST /api/funding/initiate` | `feature.routes.js` | Signed-in, unblocked user; profile contact details required | `transactions` | Sandbox only; disabled without public HTTPS callback configuration |
+| Sandbox payment returns | `POST /api/funding/callbacks/success`, `/fail`, `/cancel` | `feature.routes.js` | Provider callback; amount and transaction revalidated server-side | `transactions` | Browser redirects do not mark payments successful |
+| Sandbox IPN | `POST /api/funding/callbacks/ipn` | `feature.routes.js` | Provider callback signature plus validation API | `transactions` | Idempotent; only validated transactions become paid |
 | Lifeline Guide status | `GET /api/chatbot/status` | `feature.routes.js` | Public; reports configuration and scoped adult-access cookie only | None | Implemented |
 | Lifeline Guide adult access | `POST /api/chatbot/age-verification` | `feature.routes.js` | Public; rate-limited; 18+ date-of-birth check and explicit provider-processing consent, HttpOnly signed cookie | No MongoDB data; DOB is not retained and consent is in the 24-hour signed cookie | Implemented; self-declared DOB is not independent age assurance |
 | Lifeline Guide | `POST /api/chatbot` | `feature.routes.js` and `openai-chat-provider.js` | Public; rate-limited; verified adults only for external AI; otherwise local FAQ | None; conversation history is client-held and not persisted by Lifeline | Local FAQ always available; OpenAI Responses API is optional and not live-tested without a credential |
@@ -33,8 +35,8 @@ Base URL: `/api`. Feature handlers currently live in
 
 - Better Auth manages the account/session collections; application profile
   fields are stored on `user`.
-- Application-owned records currently use `donationRequests`. No funding or
-  transaction collection/workflow is implemented.
+- Application-owned records use `donationRequests` and, when Sandbox payments
+  are enabled, `transactions`.
 - Donation-request location values and donor profile locations remain
   validated free text. No verified district/upazila reference dataset or seed
   script is included.

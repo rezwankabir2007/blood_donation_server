@@ -36,6 +36,7 @@ The backend validates these values at startup:
 | `IMGBB_API_KEY` | Server-only profile-image provider key |
 | `SSLCOMMERZ_STORE_ID` | SSLCommerz Sandbox store identifier |
 | `SSLCOMMERZ_STORE_PASSWORD` | Private SSLCommerz Sandbox credential |
+| `SSLCOMMERZ_CALLBACK_BASE_URL` | Public HTTPS API origin for provider callbacks |
 
 Use different credentials and URLs in development and production. For
 production, configure the actual owner-controlled HTTPS client origin, API
@@ -117,10 +118,11 @@ The FAQ sources are the [WHO blood safety guidance](https://www.who.int/news-roo
 and [NHS Blood and Transplant donor guidance](https://www.blood.co.uk/the-donation-process/giving-blood-for-the-first-time/)
 and [aftercare guidance](https://www.blood.co.uk/the-donation-process/after-your-donation/);
 local blood-service instructions take precedence.
-SSLCommerz payment initiation remains disabled;
-no client-confirmed or simulated payment is recorded. Do not treat the
-presence of environment variables as proof that an external account or
-payment flow is eligible or verified.
+SSLCommerz payment initiation is disabled until a publicly reachable HTTPS
+callback origin is configured. When enabled, the application uses Sandbox
+endpoints only and never contacts the live gateway. Success is recorded only
+after the provider's validation API confirms merchant, transaction ID, amount,
+and currency. Browser success redirects alone are never trusted.
 
 The request/status and provider tests use isolated test data or injected
 provider calls; they do not write to the configured MongoDB database or send

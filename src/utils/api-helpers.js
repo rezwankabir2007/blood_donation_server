@@ -21,6 +21,7 @@ const locationSchema = z.string().trim().min(2).max(100).refine(
   (value) => !/[\u0000-\u001f\u007f]/.test(value),
   "Location contains unsupported characters.",
 );
+const optionalLocationSchema = z.union([locationSchema, z.literal("")]);
 const dateSchema = z.string().refine(isValidDonationDate, "Enter a valid donation date (YYYY-MM-DD).");
 
 function isHttpUrl(value) {
@@ -54,14 +55,16 @@ export const donationRequestUpdateSchema = z.object({
 
 export const profileUpdateSchema = z.object({
   name: z.string().trim().min(2).max(100).optional(),
-  bloodGroup: bloodGroupSchema.optional(),
-  district: locationSchema.optional(),
-  upazila: locationSchema.optional(),
-  phone: z.string().trim().regex(/^\+?[0-9 ().-]{7,25}$/).optional(),
+  bloodGroup: z.union([bloodGroupSchema, z.literal("")]).optional(),
+  district: optionalLocationSchema.optional(),
+  upazila: optionalLocationSchema.optional(),
+  phone: z.string().max(64).transform(normalizeBangladeshPhone)
+    .refine((value) => value === "" || isValidBangladeshPhone(value), "Enter a valid Bangladesh mobile number.")
+    .optional(),
   address: z.string().trim().min(2).max(300).refine(
     (value) => !/[\u0000-\u001f\u007f]/.test(value),
     "Address contains unsupported characters.",
-  ).optional(),
+  ).or(z.literal("")).optional(),
   isDonorPublic: z.boolean().optional(),
   image: z.union([
     z.string().trim().url().max(2048).refine(isHttpUrl, "Image must use HTTP or HTTPS."),
@@ -111,6 +114,16 @@ export function isValidDonationDate(value) {
     && date.getUTCDate() === day;
 }
 
+export function normalizeBangladeshPhone(value) {
+  return value
+    .replace(/[০-৯]/g, (digit) => String(digit.charCodeAt(0) - 0x09e6))
+    .replace(/[\s()-]/gu, "");
+}
+
+export function isValidBangladeshPhone(value) {
+  return /^(?:01[3-9]\d{8}|\+8801[3-9]\d{8})$/.test(value);
+}
+
 export function isValidImagePayload(contentType, buffer) {
   return Buffer.isBuffer(buffer)
     && buffer.length > 0
@@ -130,11 +143,11 @@ export function paginationResponse(page, limit, total) {
   return { page, limit, total, totalPages: Math.ceil(total / limit) };
 }
 
-export function fundingAvailability(isConfigured) {
+export function fundingAvailability(isConfigured, isReady = false) {
   return {
     records: [],
     configured: Boolean(isConfigured),
-    paymentReady: false,
+    paymentReady: Boolean(isReady),
   };
 }
 

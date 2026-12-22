@@ -23,17 +23,28 @@ import { createImgBBUploader } from "../src/services/image-upload.service.js";
 test("profile updates allow validated profile fields but reject auth controls", () => {
   const parsed = profileUpdateSchema.safeParse({
     name: "  Alex Donor ",
-    phone: "+880 1712-345678",
+    phone: "+৮৮০ ১৭১২-৩৪৫৬৭৮",
     address: "  10 Main Road ",
     isDonorPublic: true,
   });
   assert.equal(parsed.success, true);
   assert.deepEqual(parsed.data, {
     name: "Alex Donor",
-    phone: "+880 1712-345678",
+    phone: "+8801712345678",
     address: "10 Main Road",
     isDonorPublic: true,
   });
+  assert.equal(profileUpdateSchema.safeParse({
+    phone: " ০১৭ ১২৩৪ ৫৬৭৮ ",
+  }).data.phone, "01712345678");
+  assert.equal(profileUpdateSchema.safeParse({
+    phone: "01712345678",
+    bloodGroup: "",
+    district: "",
+    upazila: "",
+    address: "",
+  }).success, true);
+  assert.equal(profileUpdateSchema.safeParse({ phone: "+88001712345678" }).success, false);
   assert.equal(profileUpdateSchema.safeParse({ role: "admin" }).success, false);
   assert.equal(profileUpdateSchema.safeParse({ isBlocked: true }).success, false);
   assert.equal(profileUpdateSchema.safeParse({ name: "x" }).success, false);
@@ -54,6 +65,11 @@ test("funding availability stays disabled even when credentials are configured",
     records: [],
     configured: true,
     paymentReady: false,
+  });
+  assert.deepEqual(fundingAvailability(true, true), {
+    records: [],
+    configured: true,
+    paymentReady: true,
   });
   assert.deepEqual(fundingAvailability(false), {
     records: [],

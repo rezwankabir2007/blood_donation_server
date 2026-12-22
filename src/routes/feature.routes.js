@@ -1,4 +1,5 @@
-import { Router } from "express";
+import express, { Router } from "express";
+import { randomBytes } from "node:crypto";
 import { rateLimit } from "express-rate-limit";
 import { ObjectId } from "mongodb";
 import { z } from "zod";
@@ -17,6 +18,15 @@ import { answerDonationFaq } from "../services/chatbot.service.js";
 import { createImgBBUploader } from "../services/image-upload.service.js";
 import { createOpenAIChatProvider } from "../services/openai-chat-provider.js";
 import {
+  amountToPaisa,
+  createSslCommerzService,
+  formatPaisa,
+  isPublicHttpsBaseUrl,
+  isVerifiedSslCommerzTransaction,
+  parsePaisa,
+  verifySslCommerzIpn,
+} from "../services/sslcommerz.service.js";
+import {
   adminUserUpdateSchema,
   buildDonorFilter,
   buildRequestFilter,
@@ -26,7 +36,9 @@ import {
   donorSearchQuerySchema,
   fundingAvailability,
   isAllowedStatusTransition,
+  isValidBangladeshPhone,
   isValidImagePayload,
+  normalizeBangladeshPhone,
   paginationFrom,
   paginationResponse,
   profileUpdateSchema,
@@ -40,7 +52,42 @@ import {
 const router = Router();
 const requests = () => database.collection("donationRequests");
 const users = () => database.collection("user");
+const transactions = () => database.collection("transactions");
 const uploadImage = createImgBBUploader({ apiKey: env.IMGBB_API_KEY });
+const sslCommerzService = env.SSLCOMMERZ_STORE_ID && env.SSLCOMMERZ_STORE_PASSWORD
+  ? createSslCommerzService({
+    storeId: env.SSLCOMMERZ_STORE_ID,
+    storePassword: env.SSLCOMMERZ_STORE_PASSWORD,
+  })
+  : null;
+const paymentCallbackParser = express.urlencoded({
+  extended: false,
+  limit: "16kb",
+  parameterLimit: 50,
+});
+const fundingInitiationSchema = z.object({
+  amount: z.number().finite().positive().max(500000),
+}).strict();
+const sslCommerzReturnSchema = z.object({
+  tran_id: z.string().trim().min(1).max(64),
+  val_id: z.string().trim().min(1).max(128).optional(),
+}).passthrough();
+const sslCommerzIpnSchema = z.object({
+  tran_id: z.string().trim().min(1).max(64),
+  val_id: z.string().trim().min(1).max(128).optional(),
+  verify_key: z.string().min(1).max(4096),
+  verify_sign: z.string().regex(/^[a-f\d]{32}$/i),
+  status: z.string().min(1).max(32),
+  amount: z.string().min(1).max(32),
+  currency: z.string().min(1).max(8),
+  store_id: z.string().min(1).max(128),
+}).passthrough();
+const paymentReturnRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+});
 const chatbotRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -89,6 +136,127 @@ function serializeRequest(document, includeAssignment = false) {
 
 function isValidObjectId(id) {
   return ObjectId.isValid(id);
+}
+
+function sslCommerzReady() {
+  return Boolean(
+    sslCommerzService
+    && isPublicHttpsBaseUrl(env.SSLCOMMERZ_CALLBACK_BASE_URL),
+  );
+}
+
+function paymentCallbackUrls() {
+  const origin = new URL(env.SSLCOMMERZ_CALLBACK_BASE_URL).origin;
+  return {
+    successUrl: new URL("/api/funding/callbacks/success", origin).toString(),
+    failUrl: new URL("/api/funding/callbacks/fail", origin).toString(),
+    cancelUrl: new URL("/api/funding/callbacks/cancel", origin).toString(),
+    ipnUrl: new URL("/api/funding/callbacks/ipn", origin).toString(),
+  };
+}
+
+function fundingReturnUrl(tranId) {
+  const url = new URL("/funding", env.CLIENT_URL);
+  if (tranId) url.searchParams.set("tran_id", tranId);
+  return url.toString();
+}
+
+async function settleVerifiedPayment(transaction, callback) {
+  if (!callback.val_id || !sslCommerzService) return false;
+  if (transaction.status === "paid") {
+    return transaction.validationId === callback.val_id;
+  }
+
+  const validation = await sslCommerzService.validateTransaction(callback.val_id);
+  const expected = {
+    tranId: transaction.tranId,
+    storeId: env.SSLCOMMERZ_STORE_ID,
+    amountPaisa: transaction.amountPaisa,
+    validationId: callback.val_id,
+  };
+  if (!isVerifiedSslCommerzTransaction(validation, expected)) return false;
+
+  const validationId = validation.val_id;
+  const result = await transactions().updateOne(
+    { _id: transaction._id, status: { $ne: "paid" } },
+    {
+      $set: {
+        status: "paid",
+        validationId,
+        bankTransactionId: typeof validation.bank_tran_id === "string"
+          ? validation.bank_tran_id
+          : null,
+        paidAt: new Date(),
+        updatedAt: new Date(),
+      },
+    },
+  );
+  if (result.matchedCount) return true;
+
+  const current = await transactions().findOne({ _id: transaction._id });
+  return current?.status === "paid" && current.validationId === validationId;
+}
+
+function matchesSignedIpn(transaction, payload) {
+  return payload.tran_id === transaction.tranId
+    && payload.store_id === env.SSLCOMMERZ_STORE_ID
+    && payload.currency === "BDT"
+    && parsePaisa(payload.amount) === transaction.amountPaisa;
+}
+
+async function markSignedNonSuccessIpn(transaction, payload) {
+  if (!matchesSignedIpn(transaction, payload)) return false;
+  const status = payload.status.toUpperCase();
+  const nextStatus = status === "FAILED"
+    ? "failed"
+    : ["CANCELLED", "CANCELED"].includes(status)
+      ? "cancelled"
+      : null;
+  if (!nextStatus) return false;
+  if (transaction.status === "paid" || transaction.status === nextStatus) {
+    return true;
+  }
+
+  const result = await transactions().updateOne(
+    { _id: transaction._id, status: { $nin: ["paid", nextStatus] } },
+    {
+      $set: {
+        status: nextStatus,
+        providerStatus: status,
+        updatedAt: new Date(),
+      },
+    },
+  );
+  if (result.matchedCount) return true;
+  const current = await transactions().findOne({ _id: transaction._id });
+  return current?.status === "paid"
+    || current?.status === nextStatus;
+}
+
+async function processSslCommerzReturn(payload) {
+  const transaction = await transactions().findOne({ tranId: payload.tran_id });
+  if (!transaction) return false;
+  if (!payload.val_id) return transaction.status === "paid";
+  return settleVerifiedPayment(transaction, payload);
+}
+
+async function handleSslCommerzReturn(req, res) {
+  if (!sslCommerzReady()) {
+    return res.redirect(303, fundingReturnUrl());
+  }
+  const parsed = sslCommerzReturnSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.redirect(303, fundingReturnUrl());
+  }
+  try {
+    await processSslCommerzReturn(parsed.data);
+    return res.redirect(303, fundingReturnUrl(parsed.data.tran_id));
+  } catch (error) {
+    console.error("SSLCommerz Sandbox return verification failed", {
+      errorType: error instanceof Error ? error.name : "UnknownError",
+    });
+    return res.redirect(303, fundingReturnUrl(parsed.data.tran_id));
+  }
 }
 
 function queryError(res, error) {
@@ -505,16 +673,218 @@ router.get("/dashboard/stats", requireAuth, requireRole("admin"), async (req, re
   }
 });
 
-router.get("/funding", requireAuth, requireUnblocked, (req, res) => {
-  res.json(fundingAvailability(Boolean(env.SSLCOMMERZ_STORE_ID && env.SSLCOMMERZ_STORE_PASSWORD)));
+router.get("/funding", requireAuth, requireUnblocked, async (req, res, next) => {
+  try {
+    const records = await transactions().find(
+      { userId: req.user.id },
+      { projection: { tranId: 1, amountPaisa: 1, currency: 1, status: 1, createdAt: 1 } },
+    ).sort({ createdAt: -1 }).limit(30).toArray();
+    res.json({
+      ...fundingAvailability(
+        Boolean(env.SSLCOMMERZ_STORE_ID && env.SSLCOMMERZ_STORE_PASSWORD),
+        sslCommerzReady(),
+      ),
+      records: records.map((record) => ({
+        id: record.tranId,
+        amount: formatPaisa(record.amountPaisa),
+        currency: record.currency,
+        status: record.status,
+        createdAt: record.createdAt,
+      })),
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
-router.post("/funding/initiate", requireAuth, requireRole("admin"), (req, res) => {
-  res.status(503).json({
-    error: "Payment integration unavailable",
-    message: "A verified SSLCommerz or Stripe integration is not configured. No payment was initiated.",
-  });
+router.post("/funding/initiate", requireAuth, requireUnblocked, async (req, res, next) => {
+  if (!sslCommerzReady()) {
+    return res.status(503).json({
+      error: "Sandbox payment unavailable",
+      message: "Configure a public HTTPS callback base URL before starting a Sandbox payment. No payment was initiated.",
+    });
+  }
+  const parsed = fundingInitiationSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return validationError(res, parsed.error, "Enter a valid contribution amount.");
+  }
+  const amountPaisa = amountToPaisa(parsed.data.amount);
+  if (amountPaisa === null) {
+    return res.status(400).json({
+      error: "Validation Error",
+      message: "Enter an amount from BDT 1 to BDT 500,000 with no more than two decimal places.",
+    });
+  }
+
+  const phone = normalizeBangladeshPhone(
+    typeof req.user.phone === "string" ? req.user.phone : "",
+  );
+  const name = typeof req.user.name === "string" ? req.user.name.trim() : "";
+  const email = typeof req.user.email === "string" ? req.user.email.trim() : "";
+  const address = typeof req.user.address === "string" ? req.user.address.trim() : "";
+  const district = typeof req.user.district === "string" ? req.user.district.trim() : "";
+  if (
+    !name
+    || !email
+    || !address
+    || !district
+    || !isValidBangladeshPhone(phone)
+  ) {
+    return res.status(400).json({
+      error: "Profile incomplete",
+      message: "Add your name, valid Bangladesh phone number, address, and district to your profile before contributing.",
+    });
+  }
+
+  const tranId = `lf_${randomBytes(12).toString("hex")}`;
+  const now = new Date();
+  const transaction = {
+    tranId,
+    userId: req.user.id,
+    amountPaisa,
+    currency: "BDT",
+    status: "initiating",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  try {
+    await transactions().insertOne(transaction);
+  } catch (error) {
+    return next(error);
+  }
+
+  const callbacks = paymentCallbackUrls();
+  try {
+    const session = await sslCommerzService.createSession({
+      total_amount: formatPaisa(amountPaisa),
+      currency: "BDT",
+      tran_id: tranId,
+      success_url: callbacks.successUrl,
+      fail_url: callbacks.failUrl,
+      cancel_url: callbacks.cancelUrl,
+      ipn_url: callbacks.ipnUrl,
+      cus_name: name,
+      cus_email: email,
+      cus_phone: phone,
+      cus_add1: address,
+      cus_city: district,
+      cus_country: "Bangladesh",
+      shipping_method: "NO",
+      emi_option: 0,
+      num_of_item: 1,
+      product_name: "Lifeline contribution",
+      product_category: "Donation",
+      product_profile: "general",
+    });
+    const update = await transactions().updateOne(
+      { tranId, status: "initiating" },
+      { $set: { status: "pending", updatedAt: new Date() } },
+    );
+    if (!update.matchedCount) {
+      return res.status(409).json({
+        error: "Payment session unavailable",
+        message: "The payment session could not be safely recorded.",
+      });
+    }
+    return res.status(201).json({
+      gatewayUrl: session.gatewayUrl,
+      transactionId: tranId,
+    });
+  } catch (error) {
+    await transactions().updateOne(
+      { tranId, status: "initiating" },
+      { $set: { status: "initiation_failed", updatedAt: new Date() } },
+    );
+    console.error("SSLCommerz Sandbox session creation failed", {
+      errorType: error instanceof Error ? error.name : "UnknownError",
+    });
+    return res.status(502).json({
+      error: "Sandbox payment initiation failed",
+      message: "SSLCommerz Sandbox did not create a payment session. No payment was marked successful.",
+    });
+  }
 });
+
+router.post(
+  "/funding/callbacks/success",
+  paymentCallbackParser,
+  paymentReturnRateLimit,
+  handleSslCommerzReturn,
+);
+router.post(
+  "/funding/callbacks/fail",
+  paymentCallbackParser,
+  paymentReturnRateLimit,
+  handleSslCommerzReturn,
+);
+router.post(
+  "/funding/callbacks/cancel",
+  paymentCallbackParser,
+  paymentReturnRateLimit,
+  handleSslCommerzReturn,
+);
+
+router.post(
+  "/funding/callbacks/ipn",
+  paymentCallbackParser,
+  paymentReturnRateLimit,
+  async (req, res) => {
+    if (!sslCommerzReady()) {
+      return res.status(503).json({
+        error: "Sandbox callback unavailable",
+        message: "The public Sandbox callback configuration is incomplete.",
+      });
+    }
+    const parsed = sslCommerzIpnSchema.safeParse(req.body);
+    if (!parsed.success || !verifySslCommerzIpn(
+      parsed.data,
+      env.SSLCOMMERZ_STORE_PASSWORD,
+    )) {
+      return res.status(400).json({
+        error: "Invalid payment notification",
+        message: "The payment notification could not be authenticated.",
+      });
+    }
+
+    try {
+      const payload = parsed.data;
+      const transaction = await transactions().findOne({ tranId: payload.tran_id });
+      if (!transaction) {
+        return res.status(404).json({
+          error: "Unknown transaction",
+          message: "No matching payment attempt was found.",
+        });
+      }
+
+      const status = payload.status.toUpperCase();
+      if (["VALID", "VALIDATED"].includes(status)) {
+        const verified = await settleVerifiedPayment(transaction, payload);
+        if (!verified) {
+          return res.status(422).json({
+            error: "Payment verification failed",
+            message: "The provider transaction did not match this payment attempt.",
+          });
+        }
+      } else if (!await markSignedNonSuccessIpn(transaction, payload)) {
+        return res.status(422).json({
+          error: "Payment notification rejected",
+          message: "The provider transaction did not match this payment attempt.",
+        });
+      }
+
+      return res.status(200).json({ status: "accepted" });
+    } catch (error) {
+      console.error("SSLCommerz Sandbox IPN processing failed", {
+        errorType: error instanceof Error ? error.name : "UnknownError",
+      });
+      return res.status(502).json({
+        error: "Payment verification unavailable",
+        message: "The notification was not marked successful; provider verification can be retried.",
+      });
+    }
+  },
+);
 
 function chatbotAgeVerified(req) {
   const token = req.get("cookie")

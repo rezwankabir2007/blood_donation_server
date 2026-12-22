@@ -27,4 +27,20 @@ export async function ensureDatabaseIndexes() {
     { role: 1, isBlocked: 1, isDonorPublic: 1 },
     { name: "public_donor_visibility" },
   );
+  await database.collection("transactions").createIndex(
+    { tranId: 1 },
+    { name: "unique_payment_transaction_id", unique: true },
+  );
+  await database.collection("transactions").createIndex(
+    { validationId: 1 },
+    {
+      name: "unique_payment_validation_id",
+      unique: true,
+      partialFilterExpression: { validationId: { $type: "string" } },
+    },
+  );
+  await database.collection("transactions").createIndex(
+    { userId: 1, createdAt: -1 },
+    { name: "user_payment_history" },
+  );
 }
