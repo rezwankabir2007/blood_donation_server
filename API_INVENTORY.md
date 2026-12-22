@@ -25,7 +25,9 @@ Base URL: `/api`. Feature handlers currently live in
 | Admin statistics | `GET /api/dashboard/stats` | `feature.routes.js` | Admin only | `user`, `donationRequests` | Implemented; funding is `null` because payments are disabled and no transaction collection exists |
 | Funding status | `GET /api/funding` | `feature.routes.js` | Signed-in, unblocked user | None; no funding collection | Implemented as unavailable/empty |
 | Payment initiation | `POST /api/funding/initiate` | `feature.routes.js` | Admin only | None; no transaction collection | Intentionally returns 503; no payment is initiated |
-| Lifeline Guide | `POST /api/chatbot` | `feature.routes.js` | Public; rate-limited and input-validated | None; local curated FAQ | Implemented without an LLM provider |
+| Lifeline Guide status | `GET /api/chatbot/status` | `feature.routes.js` | Public; reports configuration and scoped adult-access cookie only | None | Implemented |
+| Lifeline Guide adult access | `POST /api/chatbot/age-verification` | `feature.routes.js` | Public; rate-limited; 18+ date-of-birth check and explicit provider-processing consent, HttpOnly signed cookie | No MongoDB data; DOB is not retained and consent is in the 24-hour signed cookie | Implemented; self-declared DOB is not independent age assurance |
+| Lifeline Guide | `POST /api/chatbot` | `feature.routes.js` and `openai-chat-provider.js` | Public; rate-limited; verified adults only for external AI; otherwise local FAQ | None; conversation history is client-held and not persisted by Lifeline | Local FAQ always available; OpenAI Responses API is optional and not live-tested without a credential |
 
 ## Data and verification notes
 
@@ -40,3 +42,8 @@ Base URL: `/api`. Feature handlers currently live in
   rules. Authenticated MongoDB mutations and external provider calls still
   require a dedicated test account/environment and were not claimed as
   verified here.
+- OpenAI requests are streamed from the backend, use `store: false`, have a
+  bounded context and output size, and never include account/profile/database
+  records. Live AI is not considered verified until a real successful provider
+  request is made. Do not provide personal, donor, or confidential medical
+  information in chat.

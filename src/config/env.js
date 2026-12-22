@@ -9,6 +9,13 @@ const environmentSchema = z.object({
   BETTER_AUTH_URL: z.string().url(),
   CLIENT_URL: z.string().url(),
   JWT_SECRET: z.string().min(32),
+  OPENAI_CHATBOT_ENABLED: z.enum(["true", "false"]).default("false")
+    .transform((value) => value === "true"),
+  OPENAI_API_KEY: z.preprocess(
+    (value) => (typeof value === "string" && !value.trim() ? undefined : value),
+    z.string().min(1).optional(),
+  ),
+  OPENAI_MODEL: z.string().trim().min(1).default("gpt-6-luna"),
   IMGBB_API_KEY: z.string().optional(),
   SSLCOMMERZ_STORE_ID: z.string().optional(),
   SSLCOMMERZ_STORE_PASSWORD: z.string().optional(),

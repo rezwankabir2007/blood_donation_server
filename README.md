@@ -30,6 +30,9 @@ The backend validates these values at startup:
 | `BETTER_AUTH_URL` | Better Auth API base URL |
 | `CLIENT_URL` | Allowed frontend origin |
 | `JWT_SECRET` | Separate private JWT secret |
+| `OPENAI_CHATBOT_ENABLED` | Explicit opt-in for the optional live chatbot; defaults to `false` |
+| `OPENAI_API_KEY` | Server-only OpenAI API key; required only when live chat is approved |
+| `OPENAI_MODEL` | OpenAI Responses API model; defaults to `gpt-6-luna` |
 | `IMGBB_API_KEY` | Server-only profile-image provider key |
 | `SSLCOMMERZ_STORE_ID` | SSLCommerz Sandbox store identifier |
 | `SSLCOMMERZ_STORE_PASSWORD` | Private SSLCommerz Sandbox credential |
@@ -59,24 +62,52 @@ default credentials or change password, session, or account records as part
 of this promotion.
 
 The API includes profile editing and protected image upload, donation request
-CRUD/listing, donor search, admin user controls, dashboard statistics, and a
-server-side curated FAQ endpoint. The Lifeline Guide does not call an AI
-provider or send chat text outside the application. Its answers are limited to
-reviewed general information with links to WHO and NHS Blood and Transplant;
-it cannot assess individual eligibility, diagnose, or replace medical advice.
+CRUD/listing, donor search, admin user controls, dashboard statistics, and the
+Lifeline Guide. Unless both `OPENAI_CHATBOT_ENABLED=true` and `OPENAI_API_KEY`
+are configured, the Guide uses a server-side curated FAQ and sends no chat
+text to an external provider. With owner approval, the configured service can
+use the OpenAI Responses API for open-ended responses after an 18+ date-of-birth
+check and explicit user consent. Requests stream responses and set
+`store: false`; Lifeline does not persist conversation history or send
+account/profile/database records to the provider. OpenAI states API content may
+be included in abuse-monitoring logs retained for up to 30 days by default;
+`store: false` does not disable those logs. The date-of-birth check is
+self-declared and is not independent identity verification; verify local legal
+and age-assurance requirements before enabling the provider in production.
+Do not submit personal, donor, or confidential medical information. The Guide
+cannot assess individual eligibility, diagnose, prescribe, or replace medical
+advice.
 Donor search is opt-in (`isDonorPublic` defaults to false) and returns only a
 name, blood group, district, and upazila. Admins can assign active requests to
 unblocked volunteer accounts; volunteers can see and update only requests
 assigned to their account. See [API_INVENTORY.md](./API_INVENTORY.md) for the
 frontend-to-backend route and collection map.
-Gemini is disabled: the public application has no age gate and may be accessed
-by people under 18, while Google's Gemini API terms prohibit use in an API
-client likely to be accessed by under-18s. The terms also require API users to
-be at least 18, prohibit medical-advice use, and direct developers not to submit
-personal, confidential, or sensitive information to unpaid services. The
-account owner's eligibility has not been verified. Reconsider use only after a
-documented eligibility/terms review and safeguards appropriate to the app's
-actual audience and data.
+Gemini remains disabled: the prior model is retired and its audience/use
+eligibility was not verified. OpenAI has been reviewed as the optional
+provider: its current Services Agreement allows API integrations in customer
+applications, requires guardian consent for minors, and restricts processing
+protected health information absent the relevant healthcare addendum. The
+project owner has approved an adults-only audience and non-sensitive message
+processing; the application applies a self-declared DOB age gate. This does
+not independently verify age or establish that a specific account, deployment,
+or local legal obligations are approved. Do not enable production use until
+those are confirmed.
+
+To configure the optional provider, set `OPENAI_CHATBOT_ENABLED=true` and
+`OPENAI_API_KEY` server-side; optionally set `OPENAI_MODEL` (defaults to
+`gpt-6-luna`). The feature flag defaults to false. Never expose the key in
+frontend variables or commit it. The model identifier is documented in the
+[OpenAI model catalog](https://developers.openai.com/api/docs/models); API
+keys are managed at [OpenAI API keys](https://platform.openai.com/api-keys).
+Bangladesh is currently listed as an API-supported country in OpenAI's
+[supported countries](https://help.openai.com/en/articles/7947663-chatgpt-and-openai-api-supported-countries-and-territories).
+Review the [Services Agreement](https://openai.com/policies/services-agreement/),
+[Usage Policies](https://openai.com/policies/usage-policies/), and
+[API data controls](https://developers.openai.com/api/docs/guides/your-data)
+before enabling the provider.
+Keep the honest “Curated FAQ · not live AI” label until an actual model request
+completes successfully. The OpenAI API integration has not been live-tested
+because no OpenAI key is configured.
 
 The previously configured `gemini-2.0-flash` model was shut down on June 1,
 2026, so the former provider integration was also using a retired model.

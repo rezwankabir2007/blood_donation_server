@@ -5,8 +5,17 @@ import { z } from "zod";
 import { database } from "../config/database.js";
 import { env } from "../config/env.js";
 import { requireAuth, requireRole, requireUnblocked } from "../middleware/require-auth.js";
+import {
+  CHATBOT_AGE_COOKIE,
+  CHATBOT_AGE_SECONDS,
+  createAdultAccessToken,
+  isAdultAccessTokenValid,
+  isAdultDateOfBirth,
+  isValidDateOfBirth,
+} from "../services/chatbot-access.js";
 import { answerDonationFaq } from "../services/chatbot.service.js";
 import { createImgBBUploader } from "../services/image-upload.service.js";
+import { createOpenAIChatProvider } from "../services/openai-chat-provider.js";
 import {
   adminUserUpdateSchema,
   buildDonorFilter,
@@ -41,7 +50,22 @@ const chatbotRateLimit = rateLimit({
 });
 const chatbotMessageSchema = z.object({
   message: z.string().trim().min(1).max(1000),
+  conversationId: z.string().uuid().optional(),
+  history: z.array(z.object({
+    role: z.enum(["assistant", "user"]),
+    text: z.string().trim().min(1).max(1000),
+  }).strict()).max(12).default([]),
 }).strict();
+const chatbotAgeSchema = z.object({
+  dateOfBirth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  processingConsent: z.literal(true),
+}).strict();
+const openAIProvider = env.OPENAI_CHATBOT_ENABLED && env.OPENAI_API_KEY
+  ? createOpenAIChatProvider({
+    apiKey: env.OPENAI_API_KEY,
+    model: env.OPENAI_MODEL,
+  })
+  : null;
 const imageUploadRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -492,16 +516,142 @@ router.post("/funding/initiate", requireAuth, requireRole("admin"), (req, res) =
   });
 });
 
-router.post("/chatbot", chatbotRateLimit, (req, res) => {
+function chatbotAgeVerified(req) {
+  const token = req.get("cookie")
+    ?.split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${CHATBOT_AGE_COOKIE}=`))
+    ?.slice(CHATBOT_AGE_COOKIE.length + 1);
+  return isAdultAccessTokenValid(token, env.BETTER_AUTH_SECRET);
+}
+
+router.get("/chatbot/status", (req, res) => {
+  res.json({
+    providerConfigured: Boolean(openAIProvider),
+    ageVerified: Boolean(openAIProvider && chatbotAgeVerified(req)),
+  });
+});
+
+router.post("/chatbot/age-verification", chatbotRateLimit, (req, res) => {
+  if (!openAIProvider) {
+    return res.status(503).json({
+      error: "Live AI unavailable",
+      message: "The live AI assistant is not configured.",
+    });
+  }
+  const parsed = chatbotAgeSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "Validation Error",
+      message: "Enter a valid date of birth and accept the OpenAI processing notice.",
+    });
+  }
+  if (!isValidDateOfBirth(parsed.data.dateOfBirth)) {
+    return res.status(400).json({
+      error: "Validation Error",
+      message: "Enter a real calendar date.",
+    });
+  }
+  if (!isAdultDateOfBirth(parsed.data.dateOfBirth)) {
+    return res.status(403).json({
+      error: "Age Restricted",
+      message: "Live AI chat is available only to adults aged 18 or older.",
+    });
+  }
+
+  const token = createAdultAccessToken(env.BETTER_AUTH_SECRET);
+  const production = process.env.NODE_ENV === "production";
+  const secure = production ? "; Secure" : "";
+  const sameSite = production ? "None" : "Lax";
+  res.setHeader(
+    "Set-Cookie",
+    `${CHATBOT_AGE_COOKIE}=${token}; HttpOnly; SameSite=${sameSite}; Path=/api/chatbot; Max-Age=${CHATBOT_AGE_SECONDS}${secure}`,
+  );
+  return res.json({ status: "verified", expiresIn: CHATBOT_AGE_SECONDS });
+});
+
+function sendChatbotError(res, error) {
+  const status = error?.statusCode === 429 ? 503 : 502;
+  const message = error?.statusCode === 401 || error?.statusCode === 403
+    ? "The live AI provider is not authorized. Check the server-side provider configuration."
+    : error?.statusCode === 400 || error?.statusCode === 404
+      ? "The live AI provider rejected its configuration. Verify OPENAI_MODEL and the request settings."
+    : error?.statusCode === 429
+      ? "The live AI provider is rate-limiting requests. Try again shortly."
+      : error?.name === "AbortError" || error?.name === "TimeoutError"
+        ? "The live AI request timed out. No complete answer was generated."
+        : "The live AI service could not complete this request. No answer was generated.";
+  if (!res.headersSent) {
+    return res.status(status).json({ error: "Live AI request failed", message });
+  }
+  res.write(`event: error\ndata: ${JSON.stringify({ message })}\n\n`);
+  return res.end();
+}
+
+router.post("/chatbot", chatbotRateLimit, async (req, res) => {
   const parsed = chatbotMessageSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({
       error: "Validation Error",
-      message: "Enter a message of at most 1000 characters.",
+      message: "Enter a message of at most 1000 characters and no more than 12 prior turns.",
     });
   }
 
-  return res.json(answerDonationFaq(parsed.data.message));
+  if (!openAIProvider || !chatbotAgeVerified(req)) {
+    return res.json({
+      ...answerDonationFaq(parsed.data.message),
+      ...(openAIProvider ? { ageVerificationRequired: true } : {}),
+    });
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 45_000);
+  res.on("close", () => {
+    if (!res.writableEnded) controller.abort();
+  });
+  try {
+    const messages = [
+      ...parsed.data.history.map(({ role, text }) => ({ role, content: text })),
+      { role: "user", content: parsed.data.message },
+    ];
+    const stream = openAIProvider.stream({
+      messages,
+      signal: controller.signal,
+    });
+
+    res.status(200);
+    res.set({
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "X-Accel-Buffering": "no",
+    });
+    res.flushHeaders();
+    let usage = null;
+    for await (const event of stream) {
+      if (event.type === "delta") {
+        res.write(`event: delta\ndata: ${JSON.stringify({ text: event.text })}\n\n`);
+      } else if (event.type === "usage") {
+        usage = event;
+      }
+    }
+    console.info("Lifeline chatbot provider usage", {
+      model: env.OPENAI_MODEL,
+      inputTokens: usage?.inputTokens ?? null,
+      outputTokens: usage?.outputTokens ?? null,
+    });
+    res.write(`event: done\ndata: ${JSON.stringify({ mode: "openai" })}\n\n`);
+    return res.end();
+  } catch (error) {
+    if (res.destroyed) return;
+    console.warn("Lifeline chatbot provider request failed", {
+      statusCode: Number.isInteger(error?.statusCode) ? error.statusCode : null,
+      errorType: typeof error?.name === "string" ? error.name : "Error",
+    });
+    return sendChatbotError(res, error);
+  } finally {
+    clearTimeout(timeout);
+  }
 });
 
 export default router;
