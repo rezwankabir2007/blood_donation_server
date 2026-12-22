@@ -12,7 +12,6 @@ const environmentSchema = z.object({
   IMGBB_API_KEY: z.string().optional(),
   SSLCOMMERZ_STORE_ID: z.string().optional(),
   SSLCOMMERZ_STORE_PASSWORD: z.string().optional(),
-  GEMINI_API_KEY: z.string().optional(),
 });
 
 const result = environmentSchema.safeParse(process.env);

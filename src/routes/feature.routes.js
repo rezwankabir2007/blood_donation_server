@@ -1,9 +1,11 @@
 import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { ObjectId } from "mongodb";
+import { z } from "zod";
 import { database } from "../config/database.js";
 import { env } from "../config/env.js";
 import { requireAuth, requireRole, requireUnblocked } from "../middleware/require-auth.js";
+import { answerDonationFaq } from "../services/chatbot.service.js";
 import { createImgBBUploader } from "../services/image-upload.service.js";
 import {
   adminUserUpdateSchema,
@@ -34,6 +36,9 @@ const chatbotRateLimit = rateLimit({
   legacyHeaders: false,
   message: { error: "Too Many Requests", message: "Please wait before sending another chatbot message." },
 });
+const chatbotMessageSchema = z.object({
+  message: z.string().trim().min(1).max(1000),
+}).strict();
 const imageUploadRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -377,54 +382,16 @@ router.post("/funding/initiate", requireAuth, requireRole("admin"), (req, res) =
   });
 });
 
-router.post("/chatbot", chatbotRateLimit, async (req, res) => {
-  if (!env.GEMINI_API_KEY) {
-    return res.status(503).json({
-      error: "Chatbot unavailable",
-      message: "The Gemini integration is not configured.",
+router.post("/chatbot", chatbotRateLimit, (req, res) => {
+  const parsed = chatbotMessageSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "Validation Error",
+      message: "Enter a message of at most 1000 characters.",
     });
   }
-  const message = typeof req.body?.message === "string" ? req.body.message.trim() : "";
-  if (!message || message.length > 1000) {
-    return res.status(400).json({ error: "Validation Error", message: "Enter a message of at most 1000 characters." });
-  }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
-  try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{
-              text: "You are a blood donation information assistant for Lifeline. Answer only about donation eligibility, preparation, the donation process, and aftercare. Keep advice general and state that personal decisions require a qualified healthcare professional. Never claim to diagnose or guarantee eligibility.",
-            }],
-          },
-          contents: [{ role: "user", parts: [{ text: message }] }],
-        }),
-      },
-    );
-    if (!response.ok) {
-      return res.status(502).json({ error: "Chatbot Error", message: "The chatbot provider could not process the request." });
-    }
-    const payload = await response.json();
-    const reply = payload?.candidates?.[0]?.content?.parts?.map((part) => part.text).filter(Boolean).join("\n");
-    if (!reply) {
-      return res.status(502).json({ error: "Chatbot Error", message: "The chatbot provider returned no usable response." });
-    }
-    return res.json({ reply });
-  } catch (error) {
-    const message = error?.name === "AbortError"
-      ? "The chatbot provider timed out."
-      : "The chatbot provider could not be reached.";
-    return res.status(502).json({ error: "Chatbot Error", message });
-  } finally {
-    clearTimeout(timeout);
-  }
+  return res.json(answerDonationFaq(parsed.data.message));
 });
 
 export default router;
