@@ -16,6 +16,13 @@ const environmentSchema = z.object({
     z.string().min(1).optional(),
   ),
   OPENAI_MODEL: z.string().trim().min(1).default("gpt-6-luna"),
+  GEMINI_CHATBOT_ENABLED: z.enum(["true", "false"]).default("true")
+    .transform((value) => value === "true"),
+  GEMINI_API_KEY: z.preprocess(
+    (value) => (typeof value === "string" && !value.trim() ? undefined : value),
+    z.string().min(1).optional(),
+  ),
+  GEMINI_MODEL: z.string().trim().min(1).default("gemini-3.5-flash-lite"),
   IMGBB_API_KEY: z.string().optional(),
   SSLCOMMERZ_STORE_ID: z.string().optional(),
   SSLCOMMERZ_STORE_PASSWORD: z.string().optional(),
