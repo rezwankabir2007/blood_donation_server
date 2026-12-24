@@ -8,6 +8,7 @@
     "dev": "node --watch src/server.js",
     "check": "node --check src/server.js",
     "seed:test-users": "node src/scripts/manage-test-users.js seed",
+  "seed:locations": "node src/scripts/seed-locations.js",
     "verify:test-users": "node src/scripts/manage-test-users.js verify",
     "cleanup:test-users": "node src/scripts/manage-test-users.js cleanup",
     "test": "node --test"

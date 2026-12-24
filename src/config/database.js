@@ -43,4 +43,8 @@ export async function ensureDatabaseIndexes() {
     { userId: 1, createdAt: -1 },
     { name: "user_payment_history" },
   );
+  await database.collection("locations").createIndex(
+    { name: 1 },
+    { name: "unique_location_district_name", unique: true },
+  );
 }
