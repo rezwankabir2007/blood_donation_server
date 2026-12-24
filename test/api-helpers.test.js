@@ -5,6 +5,7 @@ import {
   buildDonorFilter,
   buildRequestFilter,
   canCoordinateRequest,
+  contactMessageSchema,
   donationRequestSchema,
   donorSearchQuerySchema,
   fundingAvailability,
@@ -91,6 +92,39 @@ test("donation requests reject impossible dates, malformed locations, and unknow
   assert.equal(donationRequestSchema.safeParse({ ...valid, donationDate: "2027-02-29" }).success, false);
   assert.equal(donationRequestSchema.safeParse({ ...valid, district: " " }).success, false);
   assert.equal(donationRequestSchema.safeParse({ ...valid, isBlocked: true }).success, false);
+  // The optional idempotency key is validated when present so a malformed
+  // key can never bypass the unique (userId, clientRequestId) index.
+  assert.equal(
+    donationRequestSchema.safeParse({ ...valid, clientRequestId: "form-019abcde-1234" }).success,
+    true,
+  );
+  assert.equal(donationRequestSchema.safeParse(valid).data.clientRequestId, undefined);
+  assert.equal(
+    donationRequestSchema.safeParse({ ...valid, clientRequestId: "short" }).success,
+    false,
+  );
+  assert.equal(
+    donationRequestSchema.safeParse({ ...valid, clientRequestId: 12345678 }).success,
+    false,
+  );
+});
+
+test("contact messages require a real email, a substantive message, and nothing extra", () => {
+  const parsed = contactMessageSchema.safeParse({
+    name: "  Curious Visitor ",
+    email: "  Visitor@Example.COM ",
+    message: "  I would like to know how to volunteer with Lifeline.  ",
+  });
+  assert.equal(parsed.success, true);
+  assert.deepEqual(parsed.data, {
+    name: "Curious Visitor",
+    email: "visitor@example.com",
+    message: "I would like to know how to volunteer with Lifeline.",
+  });
+  assert.equal(contactMessageSchema.safeParse({ ...parsed.data, email: "not-an-email" }).success, false);
+  assert.equal(contactMessageSchema.safeParse({ ...parsed.data, message: "too short" }).success, false);
+  assert.equal(contactMessageSchema.safeParse({ ...parsed.data, name: "x" }).success, false);
+  assert.equal(contactMessageSchema.safeParse({ ...parsed.data, phone: "+8801700000000" }).success, false);
 });
 
 test("request and donor filters validate pagination and escape search terms", () => {
@@ -160,10 +194,25 @@ test("donation status transitions enforce role and terminal-state rules", () => 
     ),
     true,
   );
+  // Volunteers coordinate status on ALL requests, not only assigned ones.
   assert.equal(
     canCoordinateRequest(
       { id: "other-id", role: "volunteer" },
       { assignedVolunteerId: "assigned-id" },
+    ),
+    true,
+  );
+  assert.equal(
+    canCoordinateRequest(
+      { id: "unassigned-id", role: "volunteer" },
+      {},
+    ),
+    true,
+  );
+  assert.equal(
+    canCoordinateRequest(
+      { id: "donor-id", role: "donor" },
+      { userId: "donor-id" },
     ),
     false,
   );

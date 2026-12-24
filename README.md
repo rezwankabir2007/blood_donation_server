@@ -49,8 +49,10 @@ files out of version control and use HTTPS-secure cookies at deployment.
 ## Data and API behavior
 
 The current database collections are Better Auth's `user`, `session`,
-`account`, and `verification`, plus `donationRequests`, `transactions`, and
-`locations`. Existing data is not
+`account`, and `verification`, plus `donationRequests`, `transactions`,
+`locations`, and `contactMessages`. Public Contact Us submissions are
+validated and rate-limited, then stored in MongoDB; only admins can list or
+delete them. No email is sent automatically. Existing data is not
 reset by the application. Administrative and profile endpoints use the
 authenticated Better Auth session; public donor results are projected to
 public profile fields.

@@ -9,14 +9,26 @@ export function connectToDatabase() {
 }
 
 export async function ensureDatabaseIndexes() {
+  // The old one-active-request-per-donor rule is intentionally gone:
+  // donors may now create several different requests. Dropping an index
+  // never deletes documents, so existing records are untouched. The
+  // index is tolerated as already-absent on fresh databases.
+  try {
+    await database.collection("donationRequests").dropIndex(
+      "unique_active_donation_request_per_donor",
+    );
+  } catch (error) {
+    if (error?.code !== 27 && error?.codeName !== "IndexNotFound") throw error;
+  }
+  // Idempotency key: at most one request per (donor, form submission),
+  // so a retried submit replays instead of duplicating. Partial filter
+  // keeps legacy documents without the field out of the index.
   await database.collection("donationRequests").createIndex(
-    { userId: 1 },
+    { userId: 1, clientRequestId: 1 },
     {
-      name: "unique_active_donation_request_per_donor",
+      name: "unique_donor_request_idempotency",
       unique: true,
-      partialFilterExpression: {
-        status: { $in: ["pending", "in-progress"] },
-      },
+      partialFilterExpression: { clientRequestId: { $type: "string" } },
     },
   );
   await database.collection("donationRequests").createIndex(
@@ -46,5 +58,9 @@ export async function ensureDatabaseIndexes() {
   await database.collection("locations").createIndex(
     { name: 1 },
     { name: "unique_location_district_name", unique: true },
+  );
+  await database.collection("contactMessages").createIndex(
+    { createdAt: -1 },
+    { name: "contact_message_submission_date" },
   );
 }

@@ -40,6 +40,16 @@ export const donationRequestSchema = z.object({
   upazila: locationSchema,
   donationDate: dateSchema,
   details: z.string().trim().max(1000).optional().default(""),
+  // Optional idempotency key: one key identifies one logical form
+  // submission, so retries replay the saved request instead of creating
+  // a second one. Legitimate new requests carry a fresh key.
+  clientRequestId: z.string().trim().min(8).max(64).optional(),
+}).strict();
+
+export const contactMessageSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  email: z.string().trim().toLowerCase().email().max(200),
+  message: z.string().trim().min(10).max(2000),
 }).strict();
 
 export const donationRequestUpdateSchema = z.object({
@@ -87,6 +97,11 @@ export const volunteerAssignmentSchema = z.object({
 
 export const userListQuerySchema = z.object({
   role: z.enum(USER_ROLES).optional(),
+}).strict();
+
+export const contactMessageListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
 }).strict();
 
 const paginationFields = {
@@ -232,7 +247,8 @@ export function isAllowedStatusTransition(current, next, role) {
 
 export function canCoordinateRequest(user, request) {
   if (user.role === "admin") return true;
-  return user.role === "volunteer"
-    && typeof user.id === "string"
-    && request.assignedVolunteerId === user.id;
+  // Volunteers coordinate status for every community request (the
+  // assignment requires all-requests visibility); assignment itself stays
+  // an admin-only control and is tracked separately on the document.
+  return user.role === "volunteer" && typeof user.id === "string";
 }

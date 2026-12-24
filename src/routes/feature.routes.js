@@ -33,6 +33,8 @@ import {
   buildDonorFilter,
   buildRequestFilter,
   canCoordinateRequest,
+  contactMessageListQuerySchema,
+  contactMessageSchema,
   donationRequestSchema,
   donationRequestUpdateSchema,
   donorSearchQuerySchema,
@@ -55,6 +57,7 @@ const router = Router();
 const requests = () => database.collection("donationRequests");
 const users = () => database.collection("user");
 const transactions = () => database.collection("transactions");
+const contactMessages = () => database.collection("contactMessages");
 const uploadImage = createImgBBUploader({ apiKey: env.IMGBB_API_KEY });
 const sslCommerzService = env.SSLCOMMERZ_STORE_ID && env.SSLCOMMERZ_STORE_PASSWORD
   ? createSslCommerzService({
@@ -96,6 +99,15 @@ const chatbotRateLimit = rateLimit({
   standardHeaders: "draft-8",
   legacyHeaders: false,
   message: { error: "Too Many Requests", message: "Please wait before sending another chatbot message." },
+});
+// The homepage contact form is public, so it gets its own tight budget
+// on top of the shared /api window.
+const contactRateLimit = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: { error: "Too Many Requests", message: "Too many messages. Wait a moment and try again." },
 });
 const chatbotMessageSchema = z.object({
   message: z.string().trim().min(1).max(1000),
@@ -336,9 +348,9 @@ router.get(
       if (!parsed.success) return queryError(res, parsed.error);
       const query = parsed.data;
       const filter = buildRequestFilter(query);
-      if (req.user.role === "volunteer") {
-        filter.assignedVolunteerId = req.user.id;
-      }
+      // Volunteers see every community request (assignment no longer
+      // gates visibility); status, search, and pagination filters still
+      // apply exactly as they do for admins.
       const { page, limit, skip } = paginationFrom(query);
       const [rows, total] = await Promise.all([
         requests().find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
@@ -357,19 +369,14 @@ router.get(
 );
 
 router.post("/donation-requests", requireAuth, requireRole("donor"), requireUnblocked, async (req, res, next) => {
+  let clientRequestId;
   try {
     const parsed = donationRequestSchema.safeParse(req.body);
     if (!parsed.success) return validationError(res, parsed.error, "Invalid donation request.");
-    const activeRequest = await requests().findOne({
-      userId: req.user.id,
-      status: { $in: ["pending", "in-progress"] },
-    });
-    if (activeRequest) {
-      return res.status(409).json({
-        error: "Conflict",
-        message: "You already have an active donation request.",
-      });
-    }
+    clientRequestId = parsed.data.clientRequestId;
+    // One donor may hold several different active requests. Duplicate
+    // protection is limited to accidental resubmits of the same form,
+    // detected through the optional clientRequestId idempotency key.
     const now = new Date();
     const document = {
       ...parsed.data,
@@ -382,10 +389,17 @@ router.post("/donation-requests", requireAuth, requireRole("donor"), requireUnbl
     const result = await requests().insertOne(document);
     res.status(201).json({ request: serializeRequest({ ...document, _id: result.insertedId }) });
   } catch (error) {
-    if (error?.code === 11000) {
+    if (error?.code === 11000 && clientRequestId) {
+      // Same idempotency key seen before: replay the saved request so a
+      // retried submission never creates a duplicate record.
+      const existing = await requests().findOne({
+        userId: req.user.id,
+        clientRequestId,
+      });
+      if (existing) return res.status(200).json({ request: serializeRequest(existing) });
       return res.status(409).json({
         error: "Conflict",
-        message: "You already have an active donation request.",
+        message: "This submission was already received. Reload the request list before submitting again.",
       });
     }
     next(error);
@@ -446,9 +460,9 @@ router.patch("/donation-requests/:id", requireAuth, requireUnblocked, async (req
     update.updatedAt = new Date();
     const updateFilter = { _id, status: existing.status };
     if (isOwner) updateFilter.userId = req.user.id;
-    if (req.user.role === "volunteer") {
-      updateFilter.assignedVolunteerId = req.user.id;
-    }
+    // Volunteers may update status on any request, so no assignment
+    // filter is applied here; the optimistic status guard above still
+    // prevents concurrent stale writes.
     const result = await requests().updateOne(updateFilter, { $set: update });
     if (!result.matchedCount) {
       return res.status(409).json({
@@ -545,6 +559,66 @@ router.get("/locations", async (req, res, next) => {
   try {
     const districts = await getBangladeshLocations();
     res.json({ districts, count: districts.length });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Homepage contact form: public, validated, rate-limited, and persisted
+// to MongoDB so the project team can follow up. No secrets are echoed.
+router.post("/contact", contactRateLimit, async (req, res, next) => {
+  try {
+    const parsed = contactMessageSchema.safeParse(req.body);
+    if (!parsed.success) return validationError(res, parsed.error, "Invalid contact message.");
+    const result = await contactMessages().insertOne({
+      ...parsed.data,
+      createdAt: new Date(),
+    });
+    res.status(201).json({
+      message: "Thanks for reaching out. Your message has been received and the team will review it.",
+      id: result.insertedId.toString(),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/contact-messages", requireAuth, requireRole("admin"), async (req, res, next) => {
+  try {
+    const parsed = contactMessageListQuerySchema.safeParse(req.query);
+    if (!parsed.success) return queryError(res, parsed.error);
+    const { page, limit, skip } = paginationFrom(parsed.data);
+    const [rows, total] = await Promise.all([
+      contactMessages().find({}, {
+        projection: { name: 1, email: 1, message: 1, createdAt: 1 },
+      }).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+      contactMessages().countDocuments({}),
+    ]);
+    res.json({
+      messages: rows.map((row) => ({
+        id: row._id.toString(),
+        name: row.name,
+        email: row.email,
+        message: row.message,
+        createdAt: row.createdAt,
+      })),
+      pagination: paginationResponse(page, limit, total),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.delete("/contact-messages/:id", requireAuth, requireRole("admin"), async (req, res, next) => {
+  try {
+    if (!/^[\da-f]{24}$/i.test(req.params.id)) {
+      return res.status(404).json({ error: "Not Found", message: "Contact message not found." });
+    }
+    const result = await contactMessages().deleteOne({ _id: new ObjectId(req.params.id) });
+    if (!result.deletedCount) {
+      return res.status(404).json({ error: "Not Found", message: "Contact message not found." });
+    }
+    res.json({ status: "deleted" });
   } catch (error) {
     next(error);
   }

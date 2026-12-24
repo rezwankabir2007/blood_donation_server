@@ -19,6 +19,8 @@ Base URL: `/api`. Feature handlers currently live in
 | Delete own request | `DELETE /api/donation-requests/:id` | `feature.routes.js` | Unblocked donor; owner only | `donationRequests` | Implemented; authenticated write not live-tested |
 | Find donors | `GET /api/donors/search` | `feature.routes.js` | Public; excludes blocked and non-opted-in users | `user` | Implemented; live-verified once `isDonorPublic` is opted in |
 | District/upazila suggestions | `GET /api/locations` | `feature.routes.js` and `locations.service.js` | Public | `locations` (bundled JSON fallback) | Implemented; seeded with 64 districts and 497 upazilas |
+| Contact Us submission | `POST /api/contact` | `feature.routes.js` | Public; validated and rate-limited | `contactMessages` | Implemented; saved permanently in MongoDB; no automatic email is sent |
+| Contact message inbox / delete | `GET /api/contact-messages`, `DELETE /api/contact-messages/:id` | `feature.routes.js` | Admin only | `contactMessages` | Implemented; paginated newest first; delete is permanent |
 | Admin user list / volunteer choices | `GET /api/users?role=...` | `feature.routes.js` | Admin only | `user` | Implemented; admin session not tested |
 | Edit own profile / donor-search opt-in | `PATCH /api/users/me` | `feature.routes.js` | Signed-in, unblocked user | `user` | Implemented; persistence not live-tested |
 | Upload profile image | `POST /api/users/me/image` | `feature.routes.js` | Signed-in, unblocked user; rate-limited | `user`; external ImgBB | Implemented; live provider upload not tested |
