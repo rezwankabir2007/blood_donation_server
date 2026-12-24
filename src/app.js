@@ -5,6 +5,7 @@ import { getAuthHandler } from "./config/auth.js";
 import helmet from "helmet";
 import { env } from "./config/env.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
+import { validateSignupPasswordMiddleware } from "./middleware/validate-signup.js";
 import apiRouter from "./routes/api.routes.js";
 
 export function createApp() {
@@ -19,13 +20,35 @@ export function createApp() {
     }),
   );
   app.use(express.json({ limit: "1mb" }));
+  // Session checks and page reads run on every navigation, so the shared
+  // budget has to absorb ordinary browsing while still bounding abuse.
   app.use(
     "/api",
     rateLimit({
       windowMs: 15 * 60 * 1000,
-      limit: 100,
+      limit: 500,
       standardHeaders: "draft-8",
       legacyHeaders: false,
+      skip: (req) => req.method === "OPTIONS",
+      message: {
+        error: "Too Many Requests",
+        message: "Too many requests. Wait a moment and try again.",
+      },
+    }),
+  );
+  // Credential endpoints keep a much tighter per-IP budget.
+  app.use(
+    ["/api/auth/sign-in/email", "/api/auth/sign-up/email"],
+    rateLimit({
+      windowMs: 15 * 60 * 1000,
+      limit: 20,
+      standardHeaders: "draft-8",
+      legacyHeaders: false,
+      skip: (req) => req.method === "OPTIONS",
+      message: {
+        error: "Too Many Requests",
+        message: "Too many sign-in attempts. Wait a moment and try again.",
+      },
     }),
   );
   app.use(
@@ -35,6 +58,7 @@ export function createApp() {
       limit: "2mb",
     }),
   );
+  app.all("/api/auth/sign-up/email", validateSignupPasswordMiddleware);
   app.all("/api/auth/*path", (req, res, next) =>
     getAuthHandler()(req, res, next),
   );
