@@ -39,8 +39,10 @@ export function requireRole(...roles) {
 
 export function requireUnblocked(req, res, next) {
   if (req.user?.isBlocked) {
-    return res.status(401).json({
-      error: "Unauthorized",
+    // The caller is authenticated but not permitted: 403, not 401, so the
+    // client does not misreport this as an expired session.
+    return res.status(403).json({
+      error: "Forbidden",
       message: "This account has been blocked.",
     });
   }
