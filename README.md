@@ -29,10 +29,13 @@ The backend validates these values at startup:
 | `BETTER_AUTH_SECRET` | Private Better Auth signing secret |
 | `BETTER_AUTH_URL` | Better Auth API base URL |
 | `CLIENT_URL` | Allowed frontend origin |
-| `JWT_SECRET` | Separate private JWT secret |
+| `JWT_SECRET` | Private secret that signs the Lifeline Guide age-verification JWT cookie |
 | `OPENAI_CHATBOT_ENABLED` | Explicit opt-in for the optional live chatbot; defaults to `false` |
 | `OPENAI_API_KEY` | Server-only OpenAI API key; required only when live chat is approved |
 | `OPENAI_MODEL` | OpenAI Responses API model; defaults to `gpt-6-luna` |
+| `GEMINI_CHATBOT_ENABLED` | Enables the Gemini fallback provider; defaults to `true` |
+| `GEMINI_API_KEY` | Server-only Google AI Studio key for the Gemini fallback |
+| `GEMINI_MODEL` | Gemini model id; defaults to `gemini-3.5-flash-lite` |
 | `IMGBB_API_KEY` | Server-only profile-image provider key |
 | `SSLCOMMERZ_STORE_ID` | SSLCommerz Sandbox store identifier |
 | `SSLCOMMERZ_STORE_PASSWORD` | Private SSLCommerz Sandbox credential |
@@ -46,10 +49,25 @@ files out of version control and use HTTPS-secure cookies at deployment.
 ## Data and API behavior
 
 The current database collections are Better Auth's `user`, `session`,
-`account`, and `verification`, plus `donationRequests`. Existing data is not
+`account`, and `verification`, plus `donationRequests`, `transactions`, and
+`locations`. Existing data is not
 reset by the application. Administrative and profile endpoints use the
 authenticated Better Auth session; public donor results are projected to
 public profile fields.
+
+`locations` holds the Bangladesh district/upazila reference dataset
+(64 districts, 497 upazilas, sourced from the BBS-derived
+[nuhil/bangladesh-geocode](https://github.com/nuhil/bangladesh-geocode)
+snapshot). Seed it idempotently with:
+
+```powershell
+npm run seed:locations
+```
+
+The script uses `$setOnInsert` only, so it never overwrites existing
+documents and is safe to run repeatedly. Until the collection is seeded,
+`GET /api/locations` falls back to the bundled snapshot in
+`src/data/bangladesh-locations.json`.
 
 ## First administrator
 
@@ -64,17 +82,19 @@ of this promotion.
 
 The API includes profile editing and protected image upload, donation request
 CRUD/listing, donor search, admin user controls, dashboard statistics, and the
-Lifeline Guide. Unless both `OPENAI_CHATBOT_ENABLED=true` and `OPENAI_API_KEY`
-are configured, the Guide uses a server-side curated FAQ and sends no chat
-text to an external provider. With owner approval, the configured service can
-use the OpenAI Responses API for open-ended responses after an 18+ date-of-birth
-check and explicit user consent. Requests stream responses and set
-`store: false`; Lifeline does not persist conversation history or send
+Lifeline Guide. The Guide resolves providers in this order: OpenAI when
+`OPENAI_CHATBOT_ENABLED=true` and `OPENAI_API_KEY` are set, otherwise Gemini
+when `GEMINI_CHATBOT_ENABLED=true` (the default) and `GEMINI_API_KEY` are set,
+and otherwise a server-side curated FAQ that sends no chat text to any
+external provider. With owner approval, the configured service streams
+open-ended responses after an 18+ date-of-birth check and explicit user
+consent; the client shows which mode answered (`openai`, `gemini`, or
+`curated-faq`). Lifeline does not persist conversation history or send
 account/profile/database records to the provider. OpenAI states API content may
 be included in abuse-monitoring logs retained for up to 30 days by default;
 `store: false` does not disable those logs. The date-of-birth check is
 self-declared and is not independent identity verification; verify local legal
-and age-assurance requirements before enabling the provider in production.
+and age-assurance requirements before enabling a provider in production.
 Do not submit personal, donor, or confidential medical information. The Guide
 cannot assess individual eligibility, diagnose, prescribe, or replace medical
 advice.
@@ -83,37 +103,36 @@ name, blood group, district, and upazila. Admins can assign active requests to
 unblocked volunteer accounts; volunteers can see and update only requests
 assigned to their account. See [API_INVENTORY.md](./API_INVENTORY.md) for the
 frontend-to-backend route and collection map.
-Gemini remains disabled: the prior model is retired and its audience/use
-eligibility was not verified. OpenAI has been reviewed as the optional
-provider: its current Services Agreement allows API integrations in customer
-applications, requires guardian consent for minors, and restricts processing
-protected health information absent the relevant healthcare addendum. The
-project owner has approved an adults-only audience and non-sensitive message
-processing; the application applies a self-declared DOB age gate. This does
-not independently verify age or establish that a specific account, deployment,
-or local legal obligations are approved. Do not enable production use until
-those are confirmed.
+Provider status: the Gemini fallback uses Google's official OpenAI-compatible
+chat-completions endpoint with `gemini-3.5-flash-lite` and has been
+live-tested end to end (contextual multilingual replies plus the "Because I am
+an AI and may make mistakes" disclosure). OpenAI remains the primary optional
+provider and has been reviewed: its current Services Agreement allows API
+integrations in customer applications, requires guardian consent for minors,
+and restricts processing protected health information absent the relevant
+healthcare addendum. The project owner has approved an adults-only audience and
+non-sensitive message processing; the application applies a self-declared DOB
+age gate. This does not independently verify age or establish that a specific
+account, deployment, or local legal obligations are approved. Do not enable
+production use until those are confirmed.
 
-To configure the optional provider, set `OPENAI_CHATBOT_ENABLED=true` and
-`OPENAI_API_KEY` server-side; optionally set `OPENAI_MODEL` (defaults to
-`gpt-6-luna`). The feature flag defaults to false. Never expose the key in
-frontend variables or commit it. The model identifier is documented in the
-[OpenAI model catalog](https://developers.openai.com/api/docs/models); API
-keys are managed at [OpenAI API keys](https://platform.openai.com/api-keys).
-Bangladesh is currently listed as an API-supported country in OpenAI's
+To configure live chat, set keys server-side: `OPENAI_CHATBOT_ENABLED=true`
+plus `OPENAI_API_KEY` (optionally `OPENAI_MODEL`, default `gpt-6-luna`) for the
+primary provider, and/or `GEMINI_API_KEY` (optionally `GEMINI_MODEL`, default
+`gemini-3.5-flash-lite`) for the fallback. Never expose a key in frontend
+variables or commit it. OpenAI keys are managed at
+[OpenAI API keys](https://platform.openai.com/api-keys) and model ids are in the
+[OpenAI model catalog](https://developers.openai.com/api/docs/models);
+Bangladesh is currently listed in OpenAI's
 [supported countries](https://help.openai.com/en/articles/7947663-chatgpt-and-openai-api-supported-countries-and-territories).
 Review the [Services Agreement](https://openai.com/policies/services-agreement/),
 [Usage Policies](https://openai.com/policies/usage-policies/), and
 [API data controls](https://developers.openai.com/api/docs/guides/your-data)
-before enabling the provider.
-Keep the honest “Curated FAQ · not live AI” label until an actual model request
-completes successfully. The OpenAI API integration has not been live-tested
-because no OpenAI key is configured.
-
-The previously configured `gemini-2.0-flash` model was shut down on June 1,
-2026, so the former provider integration was also using a retired model.
-See Google's [Gemini API Additional Terms](https://ai.google.dev/gemini-api/terms)
-and [model deprecation schedule](https://ai.google.dev/gemini-api/docs/deprecations).
+before enabling OpenAI. Gemini keys are managed in Google AI Studio; review
+Google's [Gemini API Additional Terms](https://ai.google.dev/gemini-api/terms)
+and [model deprecation schedule](https://ai.google.dev/gemini-api/docs/deprecations)
+before enabling Gemini. The UI keeps the honest “Curated FAQ · not live AI”
+label whenever no live provider answered.
 The FAQ sources are the [WHO blood safety guidance](https://www.who.int/news-room/fact-sheets/detail/blood-safety-and-availability)
 and [NHS Blood and Transplant donor guidance](https://www.blood.co.uk/the-donation-process/giving-blood-for-the-first-time/)
 and [aftercare guidance](https://www.blood.co.uk/the-donation-process/after-your-donation/);
