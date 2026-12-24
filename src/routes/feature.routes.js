@@ -15,7 +15,9 @@ import {
   isValidDateOfBirth,
 } from "../services/chatbot-access.js";
 import { answerDonationFaq } from "../services/chatbot.service.js";
+import { getBangladeshLocations } from "../services/locations.service.js";
 import { createImgBBUploader } from "../services/image-upload.service.js";
+import { createGeminiChatProvider } from "../services/gemini-chat-provider.js";
 import { createOpenAIChatProvider } from "../services/openai-chat-provider.js";
 import {
   amountToPaisa,
@@ -113,6 +115,17 @@ const openAIProvider = env.OPENAI_CHATBOT_ENABLED && env.OPENAI_API_KEY
     model: env.OPENAI_MODEL,
   })
   : null;
+// Google Gemini is the fallback live provider, used when OpenAI is not
+// configured. Both are optional; without either the curated FAQ answers.
+const geminiProvider = env.GEMINI_CHATBOT_ENABLED && env.GEMINI_API_KEY
+  ? createGeminiChatProvider({
+    apiKey: env.GEMINI_API_KEY,
+    model: env.GEMINI_MODEL,
+  })
+  : null;
+const liveProvider = openAIProvider || geminiProvider;
+const liveProviderName = openAIProvider ? "openai" : "gemini";
+const liveProviderModel = openAIProvider ? env.OPENAI_MODEL : env.GEMINI_MODEL;
 const imageUploadRateLimit = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -527,6 +540,16 @@ router.delete("/donation-requests/:id", requireAuth, requireRole("donor"), requi
   }
 });
 
+// Public Bangladesh district/upazila reference data for search and forms.
+router.get("/locations", async (req, res, next) => {
+  try {
+    const districts = await getBangladeshLocations();
+    res.json({ districts, count: districts.length });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get("/donors/search", async (req, res, next) => {
   try {
     const parsed = donorSearchQuerySchema.safeParse(req.query);
@@ -639,6 +662,11 @@ router.patch("/users/:id", requireAuth, requireRole("admin"), async (req, res, n
     if (!result.matchedCount) {
       return res.status(404).json({ error: "Not Found", message: "User not found." });
     }
+    // Blocking takes effect immediately: end every active session so the
+    // account cannot keep using an already-issued cookie.
+    if (parsed.data.isBlocked === true) {
+      await database.collection("session").deleteMany({ userId: _id });
+    }
     const user = await users().findOne({ _id });
     res.json({
       status: "updated",
@@ -653,19 +681,28 @@ router.patch("/users/:id", requireAuth, requireRole("admin"), async (req, res, n
 
 router.get("/dashboard/stats", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
-    const [totalUsers, totalDonationRequests, pendingDonationRequests, totalDonors] = await Promise.all([
-      users().countDocuments({}),
-      requests().countDocuments({}),
-      requests().countDocuments({ status: "pending" }),
-      users().countDocuments({ role: "donor", isBlocked: { $ne: true } }),
-    ]);
+    const [totalUsers, totalDonationRequests, pendingDonationRequests, totalDonors, funding] =
+      await Promise.all([
+        users().countDocuments({}),
+        requests().countDocuments({}),
+        requests().countDocuments({ status: "pending" }),
+        users().countDocuments({ role: "donor", isBlocked: { $ne: true } }),
+        transactions()
+          .aggregate([
+            { $match: { status: "paid" } },
+            { $group: { _id: null, totalPaisa: { $sum: "$amountPaisa" } } },
+          ])
+          .toArray(),
+      ]);
+    const totalPaisa = Number(funding[0]?.totalPaisa ?? 0);
     res.json({
       stats: {
         totalUsers,
         totalDonors,
         totalDonationRequests,
         pendingDonationRequests,
-        totalFunding: null,
+        // Verified paid transactions, converted from paisa to BDT.
+        totalFunding: Number.isFinite(totalPaisa) ? Math.round(totalPaisa) / 100 : 0,
       },
     });
   } catch (error) {
@@ -892,18 +929,18 @@ function chatbotAgeVerified(req) {
     .map((part) => part.trim())
     .find((part) => part.startsWith(`${CHATBOT_AGE_COOKIE}=`))
     ?.slice(CHATBOT_AGE_COOKIE.length + 1);
-  return isAdultAccessTokenValid(token, env.BETTER_AUTH_SECRET);
+  return isAdultAccessTokenValid(token, env.JWT_SECRET);
 }
 
 router.get("/chatbot/status", (req, res) => {
   res.json({
-    providerConfigured: Boolean(openAIProvider),
-    ageVerified: Boolean(openAIProvider && chatbotAgeVerified(req)),
+    providerConfigured: Boolean(liveProvider),
+    ageVerified: Boolean(liveProvider && chatbotAgeVerified(req)),
   });
 });
 
 router.post("/chatbot/age-verification", chatbotRateLimit, (req, res) => {
-  if (!openAIProvider) {
+  if (!liveProvider) {
     return res.status(503).json({
       error: "Live AI unavailable",
       message: "The live AI assistant is not configured.",
@@ -913,7 +950,7 @@ router.post("/chatbot/age-verification", chatbotRateLimit, (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({
       error: "Validation Error",
-      message: "Enter a valid date of birth and accept the OpenAI processing notice.",
+      message: "Enter a valid date of birth and accept the AI processing notice.",
     });
   }
   if (!isValidDateOfBirth(parsed.data.dateOfBirth)) {
@@ -929,7 +966,7 @@ router.post("/chatbot/age-verification", chatbotRateLimit, (req, res) => {
     });
   }
 
-  const token = createAdultAccessToken(env.BETTER_AUTH_SECRET);
+  const token = createAdultAccessToken(env.JWT_SECRET);
   const production = process.env.NODE_ENV === "production";
   const secure = production ? "; Secure" : "";
   const sameSite = production ? "None" : "Lax";
@@ -945,7 +982,7 @@ function sendChatbotError(res, error) {
   const message = error?.statusCode === 401 || error?.statusCode === 403
     ? "The live AI provider is not authorized. Check the server-side provider configuration."
     : error?.statusCode === 400 || error?.statusCode === 404
-      ? "The live AI provider rejected its configuration. Verify OPENAI_MODEL and the request settings."
+      ? "The live AI provider rejected its configuration. Verify the configured provider model and the request settings."
     : error?.statusCode === 429
       ? "The live AI provider is rate-limiting requests. Try again shortly."
       : error?.name === "AbortError" || error?.name === "TimeoutError"
@@ -967,10 +1004,10 @@ router.post("/chatbot", chatbotRateLimit, async (req, res) => {
     });
   }
 
-  if (!openAIProvider || !chatbotAgeVerified(req)) {
+  if (!liveProvider || !chatbotAgeVerified(req)) {
     return res.json({
       ...answerDonationFaq(parsed.data.message),
-      ...(openAIProvider ? { ageVerificationRequired: true } : {}),
+      ...(liveProvider ? { ageVerificationRequired: true } : {}),
     });
   }
 
@@ -984,7 +1021,7 @@ router.post("/chatbot", chatbotRateLimit, async (req, res) => {
       ...parsed.data.history.map(({ role, text }) => ({ role, content: text })),
       { role: "user", content: parsed.data.message },
     ];
-    const stream = openAIProvider.stream({
+    const stream = liveProvider.stream({
       messages,
       signal: controller.signal,
     });
@@ -1006,11 +1043,12 @@ router.post("/chatbot", chatbotRateLimit, async (req, res) => {
       }
     }
     console.info("Lifeline chatbot provider usage", {
-      model: env.OPENAI_MODEL,
+      model: liveProviderModel,
+      provider: liveProviderName,
       inputTokens: usage?.inputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null,
     });
-    res.write(`event: done\ndata: ${JSON.stringify({ mode: "openai" })}\n\n`);
+    res.write(`event: done\ndata: ${JSON.stringify({ mode: liveProviderName })}\n\n`);
     return res.end();
   } catch (error) {
     if (res.destroyed) return;
