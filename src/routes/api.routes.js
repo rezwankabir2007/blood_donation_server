@@ -16,7 +16,3 @@ router.use("/health", healthRouter);
 router.use("/", featureRouter);
 
 export default router;
-
-
-
-// asdfa
