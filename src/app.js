@@ -4,11 +4,12 @@ import { rateLimit } from "express-rate-limit";
 import { getAuthHandler } from "./config/auth.js";
 import helmet from "helmet";
 import { env } from "./config/env.js";
+import { initializeDatabase } from "./config/database.js";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler.js";
 import { validateSignupPasswordMiddleware } from "./middleware/validate-signup.js";
 import apiRouter from "./routes/api.routes.js";
 
-export function createApp() {
+export function createApp({ initializeDatabaseOnRequest = false } = {}) {
   const app = express();
 
   app.disable("x-powered-by");
@@ -58,6 +59,12 @@ export function createApp() {
       limit: "2mb",
     }),
   );
+  if (initializeDatabaseOnRequest) {
+    app.use("/api", async (_req, _res, next) => {
+      await initializeDatabase();
+      next();
+    });
+  }
   app.all("/api/auth/sign-up/email", validateSignupPasswordMiddleware);
   app.all("/api/auth/*path", (req, res, next) =>
     getAuthHandler()(req, res, next),
@@ -68,3 +75,7 @@ export function createApp() {
 
   return app;
 }
+
+const app = createApp({ initializeDatabaseOnRequest: true });
+
+export default app;

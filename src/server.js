@@ -1,10 +1,8 @@
-import { createApp } from "./app.js";
+import app from "./app.js";
 import { env } from "./config/env.js";
-import { connectToDatabase, ensureDatabaseIndexes } from "./config/database.js";
+import { initializeDatabase } from "./config/database.js";
 
-await connectToDatabase();
-await ensureDatabaseIndexes();
-const app = createApp();
+await initializeDatabase();
 app.listen(env.PORT, () => {
   console.log(`Blood Donation API listening on port ${env.PORT}`);
 });

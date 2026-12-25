@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "check": "node --check src/server.js",
+    "check": "node --check src/app.js && node --check src/config/database.js && node --check src/server.js",
     "seed:test-users": "node src/scripts/manage-test-users.js seed",
   "seed:locations": "node src/scripts/seed-locations.js",
     "verify:test-users": "node src/scripts/manage-test-users.js verify",

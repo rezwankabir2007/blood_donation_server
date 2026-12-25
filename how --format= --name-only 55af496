@@ -1,0 +1,17 @@
+[33mcommit 55af496b3d311ec1c2bea607cc9893fd238655db[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m
+Author: rezwankabir2007 <rezwan9923@gmil.com>
+Date:   Thu Dec 24 22:06:21 2026 +0600
+
+    Update some code
+
+ API_INVENTORY.md                           |   2 [32m+[m
+ README.md                                  |   6 [32m+[m[31m-[m
+ src/config/database.js                     |  26 [32m++++[m[31m-[m
+ src/routes/feature.routes.js               | 110 [32m++++++++++++++++[m[31m----[m
+ src/services/openai-chat-provider.js       |   2 [32m+[m[31m-[m
+ src/utils/api-helpers.js                   |  22 [32m+++[m[31m-[m
+ test/api-helpers.test.js                   |  49 [32m+++++++++[m
+ test/contact.test.js                       | 155 [32m+++++++++++++++++++++++++++++[m
+ test/donation-requests-idempotency.test.js | 104 [32m+++++++++++++++++++[m
+ test/volunteer-coordination.test.js        | 155 [32m+++++++++++++++++++++++++++++[m
+ 10 files changed, 602 insertions(+), 29 deletions(-)
