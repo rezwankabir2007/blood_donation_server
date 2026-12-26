@@ -43,8 +43,10 @@ The backend validates these values at startup:
 
 Use different credentials and URLs in development and production. For
 production, configure the actual owner-controlled HTTPS client origin, API
-URL, and Better Auth URL; no deployment hostname is assumed here. Keep `.env`
-files out of version control and use HTTPS-secure cookies at deployment.
+URL, and Better Auth URL. When the client and API have different origins,
+Better Auth uses `SameSite=None; Secure` cookies so credentialed browser
+requests can carry the session; cookies remain scoped to the API host. Keep
+`.env` files out of version control.
 
 ## Data and API behavior
 
