@@ -17,11 +17,18 @@ export function getAuth() {
 
 export function getAuthHandler() {
   if (!authHandler) {
+    const secureAuthURL = env.BETTER_AUTH_URL.startsWith("https://");
     const auth = betterAuth({
       database: mongodbAdapter(database),
       secret: env.BETTER_AUTH_SECRET,
       baseURL: env.BETTER_AUTH_URL,
       trustedOrigins: [env.CLIENT_URL],
+      advanced: {
+        defaultCookieAttributes: {
+          sameSite: secureAuthURL ? "none" : "lax",
+          secure: secureAuthURL,
+        },
+      },
       user: {
         additionalFields: {
           role: {
