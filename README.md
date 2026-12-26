@@ -41,12 +41,11 @@ The backend validates these values at startup:
 | `SSLCOMMERZ_STORE_PASSWORD` | Private SSLCommerz Sandbox credential |
 | `SSLCOMMERZ_CALLBACK_BASE_URL` | Public HTTPS API origin for provider callbacks |
 
-Use different credentials and URLs in development and production. For
-production, configure the actual owner-controlled HTTPS client origin, API
-URL, and Better Auth URL. When the client and API have different origins,
-Better Auth uses `SameSite=None; Secure` cookies so credentialed browser
-requests can carry the session; cookies remain scoped to the API host. Keep
-`.env` files out of version control.
+The browser reaches the backend through the frontend's same-origin `/api`
+rewrite. Better Auth's host-only `SameSite=Lax` cookie is therefore first-party
+in production; do not enable cross-subdomain cookies or set a shared cookie
+domain. Keep `CLIENT_URL` set to the exact frontend origin and `BETTER_AUTH_URL`
+set to the backend auth endpoint. Keep `.env` files out of version control.
 
 ## Data and API behavior
 
